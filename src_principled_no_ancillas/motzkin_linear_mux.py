@@ -157,8 +157,103 @@ def run_case(N, L=None, linear_min_m=6):
 if __name__ == "__main__":
     # Lossless: exact circuit, big CNOT cuts that grow with N
     print("exact circuits (fidelity 1.0):")
-    for N in (12, 14, 16, 18, 20):
+    for N in (2,4,6,8,10,12, 14, 16, 18, 20):
         run_case(N, L=None)
-    print("\ncombine with height truncation (N=16):")
-    for L in (4, 5, 6, 7, None):
-        run_case(16, L=L)
+    print("\ncombine with height truncation:")
+    for N in (4,6,8,10,12, 14, 16, 18, 20):
+        for L in [None] + [i for i in range(1, N//2)][::-1]:
+            run_case(N, L=L)
+        print('\n ============== \n')
+
+
+# exact circuits (fidelity 1.0):
+# N= 2  exact: qubits=  6  CX=   17  depth=    42  fidelity=1.000000
+# N= 4  exact: qubits= 12  CX=  137  depth=   324  fidelity=1.000000
+# N= 6  exact: qubits= 18  CX=  333  depth=   789  fidelity=1.000000
+# N= 8  exact: qubits= 24  CX=  653  depth=  1575  fidelity=1.000000
+# N=10  exact: qubits= 30  CX= 1193  depth=  2962  fidelity=1.000000
+# N=12  exact: qubits= 36  CX= 1861  depth=  4651  fidelity=1.000000
+# N=14  exact: qubits= 42  CX= 2579  depth=  6509  fidelity=1.000000
+# N=16  exact: qubits= 48  CX= 3401  depth=  8643  fidelity=1.000000
+# N=18  exact: qubits= 54  CX= 4327  depth= 11053  fidelity=1.000000
+# N=20  exact: qubits= 60  CX= 5357  depth= 13739  fidelity=1.000000
+#
+# combine with height truncation:
+# N= 4  exact: qubits= 12  CX=  137  depth=   324  fidelity=1.000000
+# N= 4    L=1: qubits= 12  CX=  105  depth=   240  fidelity=0.809524
+#
+#  ==============
+#
+# N= 6  exact: qubits= 18  CX=  333  depth=   789  fidelity=1.000000
+# N= 6    L=2: qubits= 18  CX=  287  depth=   674  fidelity=0.958115
+# N= 6    L=1: qubits= 18  CX=  195  depth=   440  fidelity=0.518325
+#
+#  ==============
+#
+# N= 8  exact: qubits= 24  CX=  653  depth=  1575  fidelity=1.000000
+# N= 8    L=3: qubits= 24  CX=  575  depth=  1364  fidelity=0.991841
+# N= 8    L=2: qubits= 24  CX=  437  depth=  1022  fidelity=0.836818
+# N= 8    L=1: qubits= 24  CX=  285  depth=   640  fidelity=0.294238
+#
+#  ==============
+#
+# N=10  exact: qubits= 30  CX= 1193  depth=  2962  fidelity=1.000000
+# N=10    L=4: qubits= 30  CX= 1051  depth=  2568  fidelity=0.998518
+# N=10    L=3: qubits= 30  CX=  817  depth=  1938  fidelity=0.954804
+# N=10    L=2: qubits= 30  CX=  587  depth=  1370  fidelity=0.683630
+# N=10    L=1: qubits= 30  CX=  375  depth=   840  fidelity=0.155730
+#
+#  ==============
+#
+# N=12  exact: qubits= 36  CX= 1861  depth=  4651  fidelity=1.000000
+# N=12    L=5: qubits= 36  CX= 1875  depth=  4741  fidelity=0.999743
+# N=12    L=4: qubits= 36  CX= 1449  depth=  3560  fidelity=0.988952
+# N=12    L=3: qubits= 36  CX= 1059  depth=  2512  fidelity=0.889323
+# N=12    L=2: qubits= 36  CX=  737  depth=  1718  fidelity=0.533396
+# N=12    L=1: qubits= 36  CX=  465  depth=  1040  fidelity=0.078692
+#
+#  ==============
+#
+# N=14  exact: qubits= 42  CX= 2579  depth=  6509  fidelity=1.000000
+# N=14    L=6: qubits= 42  CX= 2527  depth=  6397  fidelity=0.999957
+# N=14    L=5: qubits= 42  CX= 2557  depth=  6519  fidelity=0.997522
+# N=14    L=4: qubits= 42  CX= 1847  depth=  4552  fidelity=0.966847
+# N=14    L=3: qubits= 42  CX= 1301  depth=  3086  fidelity=0.804774
+# N=14    L=2: qubits= 42  CX=  887  depth=  2066  fidelity=0.402606
+# N=14    L=1: qubits= 42  CX=  555  depth=  1240  fidelity=0.038466
+#
+#  ==============
+#
+# N=16  exact: qubits= 48  CX= 3401  depth=  8643  fidelity=1.000000
+# N=16    L=7: qubits= 48  CX= 3349  depth=  8531  fidelity=0.999993
+# N=16    L=6: qubits= 48  CX= 3193  depth=  8143  fidelity=0.999478
+# N=16    L=5: qubits= 48  CX= 3239  depth=  8297  fidelity=0.991089
+# N=16    L=4: qubits= 48  CX= 2245  depth=  5544  fidelity=0.931424
+# N=16    L=3: qubits= 48  CX= 1543  depth=  3660  fidelity=0.711247
+# N=16    L=2: qubits= 48  CX= 1037  depth=  2414  fidelity=0.296370
+# N=16    L=1: qubits= 48  CX=  645  depth=  1440  fidelity=0.018337
+#
+#  ==============
+#
+# N=18  exact: qubits= 54  CX= 4327  depth= 11053  fidelity=1.000000
+# N=18    L=8: qubits= 54  CX= 4275  depth= 10941  fidelity=0.999999
+# N=18    L=7: qubits= 54  CX= 4119  depth= 10553  fidelity=0.999895
+# N=18    L=6: qubits= 54  CX= 3859  depth=  9889  fidelity=0.997790
+# N=18    L=5: qubits= 54  CX= 3921  depth= 10075  fidelity=0.978697
+# N=18    L=4: qubits= 54  CX= 2643  depth=  6536  fidelity=0.884440
+# N=18    L=3: qubits= 54  CX= 1785  depth=  4234  fidelity=0.616669
+# N=18    L=2: qubits= 54  CX= 1187  depth=  2762  fidelity=0.213932
+# N=18    L=1: qubits= 54  CX=  735  depth=  1640  fidelity=0.008572
+#
+#  ==============
+#
+# N=20  exact: qubits= 60  CX= 5357  depth= 13739  fidelity=1.000000
+# N=20    L=9: qubits= 60  CX= 5305  depth= 13627  fidelity=1.000000
+# N=20    L=8: qubits= 60  CX= 5149  depth= 13239  fidelity=0.999980
+# N=20    L=7: qubits= 60  CX= 4889  depth= 12575  fidelity=0.999485
+# N=20    L=6: qubits= 60  CX= 4525  depth= 11635  fidelity=0.993966
+# N=20    L=5: qubits= 60  CX= 4603  depth= 11853  fidelity=0.959514
+# N=20    L=4: qubits= 60  CX= 3041  depth=  7528  fidelity=0.828805
+# N=20    L=3: qubits= 60  CX= 2027  depth=  4808  fidelity=0.526380
+# N=20    L=2: qubits= 60  CX= 1337  depth=  3110  fidelity=0.152008
+# N=20    L=1: qubits= 60  CX=  825  depth=  1840  fidelity=0.003944
