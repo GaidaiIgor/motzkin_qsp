@@ -76,9 +76,9 @@ def _cry(qc, theta, ctrls, states, target, eps=1e-12):
 
 
 def colored_motzkin_circuit_linmux(N, L=None, eps=1e-12, linear_min_m=6, force_linear=False):
-    assert N >= 2 and N % 2 == 0
+    assert N >= 1
     cap = (N//2) if L is None else L
-    assert cap >= 1
+    assert cap >= 0
     D = make_D_capped(N, cap)
     nq = 3*N
     qc = QuantumCircuit(nq, name=f"motzkin_linmux_N{N}_L{cap}")

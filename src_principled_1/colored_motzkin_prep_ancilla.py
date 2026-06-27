@@ -111,7 +111,7 @@ def colored_motzkin_circuit_ancilla(N):
     The color stack x lives (as in the ancilla-free scheme) in the idle data
     tail; only the *height* is moved into the explicit counter so that the
     branch rotations multiplex over O(log N) qubits instead of O(N)."""
-    assert N >= 2 and N % 2 == 0
+    assert N >= 1
     D = make_D(N)
     max_h = N // 2
     nc = max(1, max_h.bit_length())          # ceil(log2(max_h+1)) counter bits
@@ -211,35 +211,43 @@ def target_indices(N):
     return idxs
 
 
-def run_case(N, verify, transpile_circuit=True):
+def prepare_motzkin_state_info(N: int, verify: bool) -> dict:
+    """Prepares, transpiles, and optionally verifies an ancilla Motzkin circuit.
+    :param N: Number of spin-2 sites in the Motzkin chain.
+    :param verify: Whether to compare the transpiled circuit statevector with the exact target state.
+    :return: Dictionary containing circuit size, Motzkin count, transpiled CX count and depth, and verification data if requested."""
     qc = colored_motzkin_circuit_ancilla(N)
     nc = qc.num_qubits - 3 * N
     M = make_D(N)[N][0]
     info = {"N": N, "qubits": qc.num_qubits, "ancillas": nc, "M": M}
-    if transpile_circuit:
-        tqc = transpile(qc, basis_gates=['cx', 'rz', 'sx', 'x'], optimization_level=3)
-        info["cx"] = tqc.count_ops().get('cx', 0)
-        info["depth"] = tqc.depth()
-        print(f"N={N}:  qubits = {qc.num_qubits} (=3N+{nc} anc),  "
-              f"M_{N} = {M} Motzkin words,  CX after transpile = {info['cx']},  "
-              f"depth = {info['depth']}")
-        check = tqc
-    else:
-        check = qc
-        print(f"N={N}:  qubits = {qc.num_qubits} (=3N+{nc} anc),  "
-              f"M_{N} = {M} Motzkin words")
+    tqc = transpile(qc, basis_gates=["cx", "rz", "sx", "x"], optimization_level=3)
+    info["cx"] = tqc.count_ops().get("cx", 0)
+    info["depth"] = tqc.depth()
     if verify:
         idxs = np.array(target_indices(N), dtype=np.int64)
         assert len(idxs) == M
         target_state = np.zeros(2 ** qc.num_qubits, dtype=np.float64)
         target_state[idxs] = 1.0 / np.sqrt(M)
-        psi = Statevector(check).data
+        psi = Statevector(tqc).data
         fid = abs(np.conj(psi) @ target_state) ** 2
         leak = 1.0 - float(np.sum(np.abs(psi[idxs]) ** 2))
         info["fid"] = fid
         info["leak"] = leak
-        print(f"        statevector check: fidelity = {fid:.12f}, "
-              f"leakage outside Motzkin (ancilla=0) subspace = {leak:.2e}")
+    return info
+
+
+def run_case(N: int, verify: bool) -> dict:
+    """Runs a Motzkin preparation case and prints the historical report format.
+    :param N: Number of spin-2 sites in the Motzkin chain.
+    :param verify: Whether to compare the transpiled circuit statevector with the exact target state.
+    :return: Dictionary containing circuit size, Motzkin count, transpiled CX count and depth, and verification data if requested."""
+    info = prepare_motzkin_state_info(N, verify)
+    print(f"N={N}:  qubits = {info["qubits"]} (=3N+{info["ancillas"]} anc),  "
+          f"M_{N} = {info["M"]} Motzkin words,  CX after transpile = {info["cx"]},  "
+          f"depth = {info["depth"]}")
+    if verify:
+        print(f"        statevector check: fidelity = {info["fid"]:.12f}, "
+              f"leakage outside Motzkin (ancilla=0) subspace = {info["leak"]:.2e}")
     return info
 
 
