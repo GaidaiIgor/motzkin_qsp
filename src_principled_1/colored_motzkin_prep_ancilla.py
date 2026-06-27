@@ -162,7 +162,8 @@ def colored_motzkin_circuit_ancilla(N):
         for k in range(m_push, -1, -1):              # controlled left shift
             qc.cswap(u(i), xb(k), xb(k + 1))
         qc.ccx(u(i), c(i), xb(0))                    # bit0 <- color
-        ctrl_increment(qc, u(i), cnt)                # height h -> h+1
+        outgoing_height_counter_bits = cnt[:min(max_h, i, N - i).bit_length()]
+        ctrl_increment(qc, u(i), outgoing_height_counter_bits)                # height h -> h+1
 
         # (5) pop, controlled on d_i:  c_i <- x mod 2 ;  x <- x >> 1 ; counter -= 1
         if i >= 2:                                   # no down step at site 1
@@ -171,7 +172,7 @@ def colored_motzkin_circuit_ancilla(N):
             qc.ccx(d(i), c(i), xb(0))                # clear bit0
             for k in range(m_pop):                   # controlled right shift
                 qc.cswap(d(i), xb(k), xb(k + 1))
-            ctrl_decrement(qc, d(i), cnt)            # height h -> h-1
+            ctrl_decrement(qc, d(i), active_height_counter_bits)            # height h -> h-1
 
     # ---- site N: height in {0,1}; x bits (b1,b0) sit physically on (d_N,c_N).
     #      h=1,color c: x=(1,c) = encoding of d_c already; h=0: (0,1) -> flat.
