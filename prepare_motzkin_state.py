@@ -4,12 +4,12 @@ from src_principled_1.colored_motzkin_prep_ancilla import prepare_motzkin_state_
 
 def main():
     """Prepares exact circuits for a local range of chain lengths and prints resource counts."""
-    ns = range(1, 11)
+    chain_lengths = range(1, 21)
     verify = False
 
-    for n in ns:
-        info = prepare_motzkin_state_info(n, verify)
-        print(f"N={n}: CX={info["cx"]}, depth={info["depth"]}")
+    for chain_length in chain_lengths:
+        resource_info = prepare_motzkin_state_info(chain_length, verify)
+        print(f"N={chain_length}: CX={resource_info["cx"]}, depth={resource_info["depth"]}")
 
 
 if __name__ == "__main__":

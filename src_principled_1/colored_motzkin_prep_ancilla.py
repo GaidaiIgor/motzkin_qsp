@@ -132,26 +132,27 @@ def colored_motzkin_circuit_ancilla(N):
         n = N - i + 1                        # remaining sites, including site i
         m_pre = min(i - 1, n)                # max possible height before site i
         hmax = min(max_h, m_pre)
+        active_height_counter_bits = cnt[:hmax.bit_length()]
 
-        # (1) up-amplitude rotation on u_i, multiplexed over the height COUNTER
-        ang_u = [0.0] * (2 ** nc)
+        # (1) up-amplitude rotation on u_i, multiplexed over active height bits
+        ang_u = [0.0] * (2 ** len(active_height_counter_bits))
         for h in range(hmax + 1):
             if D[n][h] == 0:
                 continue
             p = 2 * D[n-1][h+1] / D[n][h]            # P(up | height h)
             ang_u[h] = 2 * np.arcsin(np.sqrt(min(1.0, p)))
-        apply_ucry(qc, ang_u, cnt, u(i))
+        apply_ucry(qc, ang_u, active_height_counter_bits, u(i))
 
-        # (2) down-vs-flat rotation on d_i, multiplexed over (counter, u_i);
+        # (2) down-vs-flat rotation on d_i, multiplexed over active height bits and u_i;
         #     angle 0 whenever u_i = 1 or h = 0
-        ang_d = [0.0] * (2 ** (nc + 1))
+        ang_d = [0.0] * (2 ** (len(active_height_counter_bits) + 1))
         for h in range(1, hmax + 1):
             denom = D[n-1][h] + D[n-1][h-1]
             if denom == 0:
                 continue
             p = D[n-1][h-1] / denom                  # P(down | not up)
             ang_d[h] = 2 * np.arcsin(np.sqrt(min(1.0, p)))   # u_i=0 half only
-        apply_ucry(qc, ang_d, cnt + [u(i)], d(i))
+        apply_ucry(qc, ang_d, active_height_counter_bits + [u(i)], d(i))
 
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
