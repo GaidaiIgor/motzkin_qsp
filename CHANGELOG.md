@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.3
+
+- Replaced exact Fredkins and Toffolis with relative-phase versions (5 and 3 CX) wherever the phase-error input provably has zero amplitude on the prepared state.
+
 ## v0.1.2
 
 - Removed the redundant stack sentinel bit; the stack register now holds only open-bracket colors and the last site costs 2 CX.

@@ -67,6 +67,33 @@ def apply_uniformly_controlled_ry(qc, angles, controls, target, eps=1e-12):
     apply_uniformly_controlled_ry(qc, dlt, controls[:-1], target, eps)
     qc.cx(controls[-1], target)
 
+def rp_ccx(qc: QuantumCircuit, ctrl1: int, ctrl2: int, target: int):
+    """Applies a relative-phase CCX gate, which is almost identical to regular CCX, except it maps |101> -> -|101>,
+    but it can be implemented with 3 CX instead of 6 CX for regular CCX.
+    :param qc: Circuit receiving the gate sequence.
+    :param ctrl1: First control qubit.
+    :param ctrl2: Second control qubit.
+    :param target: Target qubit."""
+    qc.ry(np.pi / 4, target)
+    qc.cx(ctrl2, target)
+    qc.ry(np.pi / 4, target)
+    qc.cx(ctrl1, target)
+    qc.ry(-np.pi / 4, target)
+    qc.cx(ctrl2, target)
+    qc.ry(-np.pi / 4, target)
+
+
+def rp_cswap(qc: QuantumCircuit, ctrl: int, q1: int, q2: int):
+    """Applies a relative-phase cswap gate, which is almost identical to regular cswap, except it maps |111> -> -|111>,
+    but it can be implemented with 5 CX instead of 7 CX for regular cswap.
+    :param qc: Circuit receiving the gate sequence.
+    :param ctrl: Control qubit.
+    :param q1: First swapped qubit.
+    :param q2: Second swapped qubit."""
+    qc.cx(q2, q1)
+    rp_ccx(qc, ctrl, q1, q2)
+    qc.cx(q2, q1)
+
 
 # ------------------------------------------- controlled binary +/- 1 counter
 def ctrl_increment(qc, ctrl, reg):
@@ -120,27 +147,27 @@ def colored_motzkin_circuit_ancilla(num_sites):
     for i in range(num_sites - 1):                   # site num_sites - 1 handled separately below
         sites_left = num_sites - i                   # remaining sites, including site i
         current_max_h = min(i, sites_left)           # max possible height before site i
-        active_height_counter_bits = list(height[:current_max_h.bit_length()])
+        active_height_bits = list(height[:current_max_h.bit_length()])
 
         # (1) up-amplitude rotation on u_i, multiplexed over active height bits
-        angles_up = [0] * (2 ** len(active_height_counter_bits))
+        angles_up = [0] * (2 ** len(active_height_bits))
         for h in range(current_max_h + 1):
             if counts[sites_left][h] == 0:
                 continue
             p = 2 * counts[sites_left-1][h+1] / counts[sites_left][h]  # P(up | height h)
             angles_up[h] = 2 * np.arcsin(np.sqrt(min(1, p)))
-        apply_uniformly_controlled_ry(qc, angles_up, active_height_counter_bits, u(i))
+        apply_uniformly_controlled_ry(qc, angles_up, active_height_bits, u(i))
 
         # (2) down-vs-flat rotation on d_i, multiplexed over active height bits and u_i;
         #     angle 0 whenever u_i = 1 or h = 0
-        angles_down = [0] * (2 ** (len(active_height_counter_bits) + 1))
+        angles_down = [0] * (2 ** (len(active_height_bits) + 1))
         for h in range(1, current_max_h + 1):
             denom = counts[sites_left-1][h] + counts[sites_left-1][h-1]
             if denom == 0:
                 continue
             p = counts[sites_left-1][h-1] / denom                  # P(down | not up)
             angles_down[h] = 2 * np.arcsin(np.sqrt(min(1, p)))   # u_i=0 half only
-        apply_uniformly_controlled_ry(qc, angles_down, active_height_counter_bits + [u(i)], d(i))
+        apply_uniformly_controlled_ry(qc, angles_down, active_height_bits + [u(i)], d(i))
 
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
@@ -148,22 +175,21 @@ def colored_motzkin_circuit_ancilla(num_sites):
         # (4) push, controlled on u_i:  shift colors up, write c_i on top; counter += 1
         max_prepush_stack_len = min(i, num_sites - i - 2)
         for k in range(max_prepush_stack_len - 1, -1, -1):          # controlled left shift
-            qc.cswap(u(i), stack(k), stack(k + 1))
-        qc.ccx(u(i), c(i), stack(0))                 # top of stack <- color
-        outgoing_height_counter_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
-        ctrl_increment(qc, u(i), outgoing_height_counter_bits)                # height h -> h+1
+            rp_cswap(qc, u(i), stack(k), stack(k + 1))
+        rp_ccx(qc, u(i), c(i), stack(0))           # top of stack <- color
+        outgoing_height_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
+        ctrl_increment(qc, u(i), outgoing_height_bits)                # height h -> h+1
 
         # (5) pop, controlled on d_i:  c_i <- top color, shift colors down; counter -= 1
         if current_max_h >= 1:                       # no down step at site 0
-            qc.ccx(d(i), stack(0), c(i))             # read the forced color
-            qc.ccx(d(i), c(i), stack(0))             # clear bit0
+            rp_cswap(qc, d(i), stack(0), c(i))       # move out the forced color
             for k in range(current_max_h - 1):       # controlled right shift
-                qc.cswap(d(i), stack(k), stack(k + 1))
-            ctrl_decrement(qc, d(i), active_height_counter_bits)            # height h -> h-1
+                rp_cswap(qc, d(i), stack(k), stack(k + 1))
+            ctrl_decrement(qc, d(i), active_height_bits)            # height h -> h-1
 
-    # ---- site num_sites - 1: height in {0,1}; the top color already sits on c(num_sites - 1) (= stack
-    #      bit 0) and d(num_sites - 1) (= stack bit 1) is |0>, so the site only needs its
-    #      down flag copied out of the counter, which also cleans the counter.
+    # site num_sites - 1: height in {0,1}; the top color already sits on c(num_sites - 1) (= stack
+    # bit 0) and d(num_sites - 1) (= stack bit 1) is |0>, so the site only needs its
+    # down flag copied out of the counter, which also cleans the counter.
     qc.cx(height[0], d(num_sites - 1))
     qc.cx(d(num_sites - 1), height[0])
     return qc
