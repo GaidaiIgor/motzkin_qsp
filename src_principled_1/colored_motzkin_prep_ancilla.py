@@ -29,11 +29,11 @@ Requires: qiskit (tested with 2.4), numpy.
 """
 
 import numpy as np
+from numpy import ndarray
 from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info import Statevector
 
 
-# --------------------------------------------------------------- counting
 def build_completion_counts(num_sites):
     """counts[sites_left][h] = # of 2-colored Motzkin completions of length sites_left from height h."""
     counts = [[0] * (num_sites + 2) for _ in range(num_sites + 1)]
@@ -43,29 +43,80 @@ def build_completion_counts(num_sites):
             counts[sites_left][h] = counts[sites_left-1][h] + 2 * counts[sites_left-1][h+1] + (counts[sites_left-1][h-1] if h > 0 else 0)
     return counts
 
-
-# ------------------------------------------- multiplexed Ry (uniformly ctrl.)
-def apply_uniformly_controlled_ry(qc, angles, controls, target, eps=1e-12):
-    """Apply Ry(angles[j]) to `target` when the control register is |j>
-    (controls[0] = least-significant bit).  Recursive multiplexor decomposition
-    with pruning of degenerate branches (CX cost adapts to the angle structure;
-    at most 2^(k+1)-2 for k controls)."""
-    a = np.asarray(angles, dtype=float)
-    if a.size == 0 or np.max(np.abs(a)) < eps:
+def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10, care: ndarray[bool] = None):
+    """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
+    :param qc: Circuit receiving the multiplexed rotation.
+    :param angles: Rotation angles indexed by control-register value.
+    :param controls: Control qubits with controls[0] as the least-significant bit.
+    :param target: Target qubit receiving each Ry rotation.
+    :param eps: Absolute threshold below which rotations and angle differences are pruned.
+    :param care: Optional mask marking reachable control values; unreachable angles are chosen to maximize pruning."""
+    assert angles.size == 2 ** len(controls)
+    if care is not None:
+        angles = fill_dont_cares(angles, care)
+    if angles.size == 0 or np.max(np.abs(angles)) < eps:
         return
     if len(controls) == 0:
-        qc.ry(float(a[0]), target)
+        qc.ry(angles[0], target)
         return
-    half = a.size // 2
-    s = (a[:half] + a[half:]) / 2       # part independent of the MSB control
-    dlt = (a[:half] - a[half:]) / 2     # part that flips sign with the MSB
-    if np.max(np.abs(dlt)) < eps:
-        apply_uniformly_controlled_ry(qc, s, controls[:-1], target, eps)
-        return
-    apply_uniformly_controlled_ry(qc, s, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
-    apply_uniformly_controlled_ry(qc, dlt, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
+    wht = walsh_hadamard_transform(angles)
+    applied_parity = 0
+    for j in range(angles.size):
+        gray_j = j ^ (j >> 1)
+        theta = wht[gray_j]
+        if abs(theta) < eps:
+            continue
+        pending = applied_parity ^ gray_j
+        bit = 0
+        while pending:
+            if pending & 1:
+                qc.cx(controls[bit], target)
+            pending >>= 1
+            bit += 1
+        applied_parity = gray_j
+        qc.ry(theta, target)
+    bit = 0
+    while applied_parity:
+        if applied_parity & 1:
+            qc.cx(controls[bit], target)
+        applied_parity >>= 1
+        bit += 1
+
+
+def fill_dont_cares(angles: ndarray[float], care: ndarray[bool]) -> ndarray[float]:
+    """Completes unused angle entries so the multiplexor prunes maximally.
+    :param angles: Rotation angles indexed by control-register value.
+    :param care: Mask marking reachable control-register values.
+    :return: Angle table with unreachable entries chosen to zero as many control-dependent deltas as possible."""
+    if not care.any():
+        return np.zeros_like(angles)
+    if angles.size == 1:
+        return angles if care[0] else np.zeros(1)
+    half = angles.size // 2
+    lo, hi = angles[:half].copy(), angles[half:].copy()
+    care_lo, care_hi = care[:half], care[half:]
+    hi[care_lo & ~care_hi] = lo[care_lo & ~care_hi]
+    lo[care_hi & ~care_lo] = hi[care_hi & ~care_lo]
+    mean = (lo + hi) / 2
+    delta = (lo - hi) / 2
+    delta[~(care_lo | care_hi)] = 0
+    mean = fill_dont_cares(mean, care_lo | care_hi)
+    return np.concatenate([mean + delta, mean - delta])
+
+
+def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
+    """Computes the normalized Walsh-Hadamard transform of an angle table.
+    :param angles: Angle table indexed by control-register value.
+    :return: Normalized Walsh-Hadamard coefficients indexed by parity mask."""
+    coefficients = angles.copy()
+    width = 1
+    while width < angles.size:
+        for lo in range(0, angles.size, 2 * width):
+            for j in range(lo, lo + width):
+                coefficients[j], coefficients[j + width] = coefficients[j] + coefficients[j + width], coefficients[j] - coefficients[j + width]
+        width *= 2
+    coefficients /= angles.size
+    return coefficients
 
 def rp_ccx(qc: QuantumCircuit, ctrl1: int, ctrl2: int, target: int):
     """Applies a relative-phase CCX gate, which is almost identical to regular CCX, except it maps |101> -> -|101>,
@@ -95,7 +146,6 @@ def rp_cswap(qc: QuantumCircuit, ctrl: int, q1: int, q2: int):
     qc.cx(q2, q1)
 
 
-# ------------------------------------------- controlled binary +/- 1 counter
 def ctrl_increment(qc, ctrl, reg):
     """In-place controlled (+1 mod 2^len) on binary counter `reg`
     (reg[0] = LSB), applied iff `ctrl` = 1.  Ripple of MCX, MSB-first so each
@@ -120,7 +170,6 @@ def ctrl_decrement(qc, ctrl, reg):
             qc.mcx(ctrls, reg[j])
 
 
-# ----------------------------------------------------------------- circuit
 def colored_motzkin_circuit_ancilla(num_sites):
     """State-prep circuit for the s=2 colored Motzkin state, num_sites sites, on
     3 * num_sites data qubits + num_height_qubits = ceil(log2(num_sites/2+1)) height-counter ancillas.
@@ -149,25 +198,27 @@ def colored_motzkin_circuit_ancilla(num_sites):
         current_max_h = min(i, sites_left)           # max possible height before site i
         active_height_bits = list(height[:current_max_h.bit_length()])
 
-        # (1) up-amplitude rotation on u_i, multiplexed over active height bits
-        angles_up = [0] * (2 ** len(active_height_bits))
+        # (1) up-amplitude rotation on u_i, multiplexed over active height bits;
+        #     counter values above current_max_h are unreachable -> free (unused)
+        angles_up = np.zeros(2 ** len(active_height_bits))
+        care_up = np.zeros(2 ** len(active_height_bits), dtype=bool)
+        care_up[:current_max_h + 1] = True
         for h in range(current_max_h + 1):
-            if counts[sites_left][h] == 0:
-                continue
             p = 2 * counts[sites_left-1][h+1] / counts[sites_left][h]  # P(up | height h)
             angles_up[h] = 2 * np.arcsin(np.sqrt(min(1, p)))
-        apply_uniformly_controlled_ry(qc, angles_up, active_height_bits, u(i))
+        apply_uniformly_controlled_ry(qc, angles_up, active_height_bits, u(i), care=care_up)
 
-        # (2) down-vs-flat rotation on d_i, multiplexed over active height bits and u_i;
-        #     angle 0 whenever u_i = 1 or h = 0
-        angles_down = [0] * (2 ** (len(active_height_bits) + 1))
-        for h in range(1, current_max_h + 1):
-            denom = counts[sites_left-1][h] + counts[sites_left-1][h-1]
-            if denom == 0:
-                continue
-            p = counts[sites_left-1][h-1] / denom                  # P(down | not up)
-            angles_down[h] = 2 * np.arcsin(np.sqrt(min(1, p)))   # u_i=0 half only
-        apply_uniformly_controlled_ry(qc, angles_down, active_height_bits + [u(i)], d(i))
+        # (2) down-vs-flat rotation on d_i, multiplexed over active height bits
+        #     and u_i (most-significant control); angle 0 whenever u_i = 1 or h = 0
+        angles_down = np.zeros(2 ** (len(active_height_bits) + 1))
+        care_down = np.zeros(2 ** (len(active_height_bits) + 1), dtype=bool)
+        care_down[:current_max_h + 1] = True
+        care_down[2 ** len(active_height_bits):2 ** len(active_height_bits) + current_max_h + 1] = True
+        for h in range(current_max_h + 1):
+            if h >= 1:
+                p = counts[sites_left-1][h-1] / (counts[sites_left-1][h] + counts[sites_left-1][h-1])  # P(down | not up)
+                angles_down[h] = 2 * np.arcsin(np.sqrt(min(1, p)))
+        apply_uniformly_controlled_ry(qc, angles_down, active_height_bits + [u(i)], d(i), care=care_down)
 
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
@@ -178,7 +229,7 @@ def colored_motzkin_circuit_ancilla(num_sites):
             rp_cswap(qc, u(i), stack(k), stack(k + 1))
         rp_ccx(qc, u(i), c(i), stack(0))           # top of stack <- color
         outgoing_height_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
-        ctrl_increment(qc, u(i), outgoing_height_bits)                # height h -> h+1
+        ctrl_increment(qc, u(i), outgoing_height_bits)       # height h -> h+1
 
         # (5) pop, controlled on d_i:  c_i <- top color, shift colors down; counter -= 1
         if current_max_h >= 1:                       # no down step at site 0
@@ -195,7 +246,6 @@ def colored_motzkin_circuit_ancilla(num_sites):
     return qc
 
 
-# -------------------------------------------------------------- verification
 def target_indices(num_sites):
     """Little-endian basis indices of all 2-colored Motzkin words of length num_sites
     in the chosen encoding (qubit q contributes 2^q).  Ancilla qubits sit at
