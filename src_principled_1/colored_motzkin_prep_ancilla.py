@@ -23,6 +23,11 @@ the counter.  The final site copies the remaining height bit into the down flag
 and returns the counter to |0>, so the output state lives entirely on the data
 register.
 
+Correctness invariant: on every basis path the counter equals the bracket
+height, and every relative-phase gate is exact on the reachable support.  The
+counter is returned to |0> at the final site, so it factorizes out and the data
+qubits hold the pure Motzkin state.
+
 Qubit budget: 3 * num_sites data qubits + num_height_qubits = ceil(log2(num_sites/2+1)) ancillas.
 
 Requires: qiskit (tested with 2.4), numpy.
@@ -118,56 +123,65 @@ def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
     coefficients /= angles.size
     return coefficients
 
-def rp_ccx(qc: QuantumCircuit, ctrl1: int, ctrl2: int, target: int):
+def rp_ccx(qc: QuantumCircuit, control1: int, control2: int, target: int):
     """Applies a relative-phase CCX gate, which is almost identical to regular CCX, except it maps |101> -> -|101>,
     but it can be implemented with 3 CX instead of 6 CX for regular CCX.
     :param qc: Circuit receiving the gate sequence.
-    :param ctrl1: First control qubit.
-    :param ctrl2: Second control qubit.
+    :param control1: First control qubit.
+    :param control2: Second control qubit.
     :param target: Target qubit."""
     qc.ry(np.pi / 4, target)
-    qc.cx(ctrl2, target)
+    qc.cx(control2, target)
     qc.ry(np.pi / 4, target)
-    qc.cx(ctrl1, target)
+    qc.cx(control1, target)
     qc.ry(-np.pi / 4, target)
-    qc.cx(ctrl2, target)
+    qc.cx(control2, target)
     qc.ry(-np.pi / 4, target)
 
 
-def rp_cswap(qc: QuantumCircuit, ctrl: int, q1: int, q2: int):
+def rp_cswap(qc: QuantumCircuit, control: int, q1: int, q2: int):
     """Applies a relative-phase cswap gate, which is almost identical to regular cswap, except it maps |111> -> -|111>,
     but it can be implemented with 5 CX instead of 7 CX for regular cswap.
     :param qc: Circuit receiving the gate sequence.
-    :param ctrl: Control qubit.
+    :param control: Control qubit.
     :param q1: First swapped qubit.
     :param q2: Second swapped qubit."""
     qc.cx(q2, q1)
-    rp_ccx(qc, ctrl, q1, q2)
+    rp_ccx(qc, control, q1, q2)
     qc.cx(q2, q1)
 
 
-def ctrl_increment(qc, ctrl, reg):
-    """In-place controlled (+1 mod 2^len) on binary counter `reg`
-    (reg[0] = LSB), applied iff `ctrl` = 1.  Ripple of MCX, MSB-first so each
-    carry reads the pre-increment lower bits.  O(num_height_qubits) MCX, O(num_height_qubits) controls each."""
-    num_height_qubits = len(reg)
-    for j in range(num_height_qubits - 1, -1, -1):
-        ctrls = [ctrl] + reg[:j]
-        if len(ctrls) == 1:
-            qc.cx(ctrls[0], reg[j])
-        else:
-            qc.mcx(ctrls, reg[j])
-
-
-def ctrl_decrement(qc, ctrl, reg):
-    """In-place controlled (-1 mod 2^len); exact inverse of ctrl_increment."""
-    num_height_qubits = len(reg)
-    for j in range(num_height_qubits):
-        ctrls = [ctrl] + reg[:j]
-        if len(ctrls) == 1:
-            qc.cx(ctrls[0], reg[j])
-        else:
-            qc.mcx(ctrls, reg[j])
+def controlled_height_step(direction: int, qc: QuantumCircuit, control: int, height_bits: list[int], ancillas: list[int]):
+    """Applies one controlled step to a little-endian binary height counter.
+    :param direction: Step direction, +1 for increment and -1 for decrement.
+    :param qc: Circuit receiving the composed counter-update sub-circuit.
+    :param control: Control qubit enabling the update.
+    :param height_bits: Height-counter qubits in little-endian order.
+    :param ancillas: Clean temporary qubits available for carry computation."""
+    assert direction in (-1, 1), "direction must be +1 or -1"
+    qubits = [control, *height_bits]
+    if len(height_bits) >= 3:
+        ancillas = ancillas[:len(height_bits) - 1]
+        assert len(ancillas) == len(height_bits) - 1, "not enough clean ancillas for the carry chain"
+        qubits += ancillas
+    index = {qubit: j for j, qubit in enumerate(qubits)}
+    subcircuit = QuantumCircuit(len(qubits))
+    if len(height_bits) == 1:
+        subcircuit.cx(index[control], index[height_bits[0]])
+    elif len(height_bits) == 2:
+        subcircuit.ccx(index[control], index[height_bits[0]], index[height_bits[1]])
+        subcircuit.cx(index[control], index[height_bits[0]])
+    else:
+        carry = [(control, height_bits[0], ancillas[0])] + [(ancillas[j - 1], height_bits[j], ancillas[j]) for j in range(1, len(height_bits) - 1)]
+        for control1, control2, target in carry:
+            rp_ccx(subcircuit, index[control1], index[control2], index[target])
+        subcircuit.cx(index[ancillas[len(height_bits) - 2]], index[height_bits[len(height_bits) - 1]])
+        for j in range(len(height_bits) - 2, 0, -1):
+            rp_ccx(subcircuit, index[carry[j][0]], index[carry[j][1]], index[carry[j][2]])
+            subcircuit.cx(index[ancillas[j - 1]], index[height_bits[j]])
+        rp_ccx(subcircuit, index[carry[0][0]], index[carry[0][1]], index[carry[0][2]])
+        subcircuit.cx(index[control], index[height_bits[0]])
+    qc.compose(subcircuit.inverse() if direction == -1 else subcircuit, qubits=qubits, inplace=True)
 
 
 def colored_motzkin_circuit_ancilla(num_sites):
@@ -178,24 +192,31 @@ def colored_motzkin_circuit_ancilla(num_sites):
     open-bracket colors (bit 0 = top of stack) and the height h itself lives
     only in the binary counter, so the branch rotations multiplex over
     O(log num_sites) qubits."""
+    def clean_tail(i):
+        """Returns data qubits guaranteed |0> on the support while site i is processed.
+        :param i: Site index being processed.
+        :return: Borrowable data-qubit indices above the written sites and below every possibly occupied stack color bit."""
+        stack_span = min(max_h, i + 1, num_sites - i)
+        return list(range(3 * (i + 1), num_state_qubits - stack_span))
+
     assert num_sites >= 1
     counts = build_completion_counts(num_sites)
     max_h = num_sites // 2
-    num_height_qubits = max(1, max_h.bit_length())          # ceil(log2(max_h+1)) counter bits
+    num_height_qubits = max(1, max_h.bit_length())  # ceil(log2(max_h+1)) counter bits
     num_state_qubits = 3 * num_sites
     num_total_qubits = num_state_qubits + num_height_qubits
     qc = QuantumCircuit(num_total_qubits, name=f"motzkin_s2_anc_num_sites{num_sites}")
 
-    u = lambda i: 3 * i                # up flag of site i
-    d = lambda i: 3 * i + 1            # down flag
-    c = lambda i: 3 * i + 2            # color bit
-    stack = lambda k: num_state_qubits - 1 - k        # color-stack bit k (k=0 top), idle tail
+    u = lambda i: 3 * i  # up flag of site i
+    d = lambda i: 3 * i + 1  # down flag
+    c = lambda i: 3 * i + 2  # color bit
+    stack = lambda k: num_state_qubits - 1 - k  # color-stack bit k (k=0 top), idle tail
     height = range(num_state_qubits, num_state_qubits + num_height_qubits)  # height counter bits (LSB first)
 
     # stack starts empty; counter starts at height 0
-    for i in range(num_sites - 1):                   # site num_sites - 1 handled separately below
-        sites_left = num_sites - i                   # remaining sites, including site i
-        current_max_h = min(i, sites_left)           # max possible height before site i
+    for i in range(num_sites - 1):  # site num_sites - 1 handled separately below
+        sites_left = num_sites - i  # remaining sites, including site i
+        current_max_h = min(i, sites_left)  # max possible height before site i
         active_height_bits = list(height[:current_max_h.bit_length()])
 
         # (1) up-amplitude rotation on u_i, multiplexed over active height bits;
@@ -223,20 +244,24 @@ def colored_motzkin_circuit_ancilla(num_sites):
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
 
-        # (4) push, controlled on u_i:  shift colors up, write c_i on top; counter += 1
+        # (4) push, controlled on u_i:  shift colors up, write c_i on top,
+        #     counter += 1.  Every Fredkin swaps into a just-vacated |0> slot
+        #     on the u_i = 1 branch, so relative-phase gates are exact.
         max_prepush_stack_len = min(i, num_sites - i - 2)
-        for k in range(max_prepush_stack_len - 1, -1, -1):          # controlled left shift
+        for k in range(max_prepush_stack_len - 1, -1, -1):  # controlled left shift
             rp_cswap(qc, u(i), stack(k), stack(k + 1))
-        rp_ccx(qc, u(i), c(i), stack(0))           # top of stack <- color
+        rp_ccx(qc, u(i), c(i), stack(0))  # top of stack <- color
         outgoing_height_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
-        ctrl_increment(qc, u(i), outgoing_height_bits)       # height h -> h+1
+        controlled_height_step(+1, qc, u(i), outgoing_height_bits, clean_tail(i))  # height h -> h+1
 
-        # (5) pop, controlled on d_i:  c_i <- top color, shift colors down; counter -= 1
-        if current_max_h >= 1:                       # no down step at site 0
-            rp_cswap(qc, d(i), stack(0), c(i))       # move out the forced color
-            for k in range(current_max_h - 1):       # controlled right shift
+        # (5) pop, controlled on d_i:  c_i <- top color, shift colors down,
+        #     counter -= 1.  c_i = 0 on every down branch, and each Fredkin
+        #     again swaps into a vacated slot, so relative-phase gates are exact.
+        if current_max_h >= 1:  # no down step at site 0
+            rp_cswap(qc, d(i), stack(0), c(i))  # move out the forced color
+            for k in range(current_max_h - 1):  # controlled right shift
                 rp_cswap(qc, d(i), stack(k), stack(k + 1))
-            ctrl_decrement(qc, d(i), active_height_bits)            # height h -> h-1
+            controlled_height_step(-1, qc, d(i), active_height_bits, clean_tail(i))  # h -> h-1
 
     # site num_sites - 1: height in {0,1}; the top color already sits on c(num_sites - 1) (= stack
     # bit 0) and d(num_sites - 1) (= stack bit 1) is |0>, so the site only needs its
@@ -260,12 +285,12 @@ def target_indices(num_sites):
         if len(stack) > num_sites - pos:
             return
         b = 3 * pos
-        rec(pos + 1, stack, idx)                                    # flat
-        for col in (0, 1):                                          # up_col
+        rec(pos + 1, stack, idx)  # flat
+        for col in (0, 1):  # up_col
             stack.append(col)
             rec(pos + 1, stack, idx | (1 << b) | (col << (b + 2)))
             stack.pop()
-        if stack:                                                   # down
+        if stack:  # down
             col = stack.pop()
             rec(pos + 1, stack, idx | (1 << (b + 1)) | (col << (b + 2)))
             stack.append(col)

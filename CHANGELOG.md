@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.5
+
+- Replaced multi-controlled-X counter updates with rp_ccx carry chains into clean ancillas borrowed from the idle data tail.
+
 ## v0.1.4
 
 - Replaced the recursive multiplexed-Ry decomposition with a Gray-code walk (at most 2^k CX) with zero-angle pruning, CX merging, and don't-care completion over unreachable heights.
