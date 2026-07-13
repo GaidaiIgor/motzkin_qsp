@@ -329,12 +329,12 @@ def run_case(num_sites: int, verify: bool) -> dict:
     :param verify: Whether to compare the transpiled circuit statevector with the exact target state.
     :return: Dictionary containing circuit size, Motzkin count, transpiled CX count and depth, and verification data if requested."""
     info = prepare_motzkin_state_info(num_sites, verify)
-    print(f"num_sites={num_sites}:  qubits = {info["qubits"]} (=3 * num_sites + {info["ancillas"]} anc),  "
-          f"num_words = {info["num_words"]} Motzkin words,  CX after transpile = {info["cx"]},  "
-          f"depth = {info["depth"]}")
+    print(f"num_sites={num_sites}:  qubits = {info['qubits']} (=3 * num_sites + {info['ancillas']} anc),  "
+          f"num_words = {info['num_words']} Motzkin words,  CX after transpile = {info['cx']},  "
+          f"depth = {info['depth']}")
     if verify:
-        print(f"        statevector check: fidelity = {info["fidelity"]:.12f}, "
-              f"leakage outside Motzkin (ancilla=0) subspace = {info["leak"]:.2e}")
+        print(f"        statevector check: fidelity = {info['fidelity']:.12f}, "
+              f"leakage outside Motzkin (ancilla=0) subspace = {info['leak']:.2e}")
     return info
 
 
