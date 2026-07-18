@@ -15,8 +15,9 @@ For the notebooks, install the plotting extra: ``pip install -e .[notebooks]``
 
 ```
 ├── notebooks/                          # guides and analyses; src_principled_1_guide.ipynb explains the algorithm
-├── scripts/
-│   └── prepare_motzkin_state.py        # command-line resource report for the Motzkin circuits
+├── examples/
+│   ├── prepare_fredkin_state.py        # resource report for the exact Fredkin circuits
+│   └── prepare_motzkin_state.py        # resource report for the exact Motzkin circuits
 ├── src/
 │   └── spin_chain_state_prep/
 │       ├── encodings/                  # spin-to-qubit encodings and entanglement diagnostics

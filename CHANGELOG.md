@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.1
+
+- Renamed `scripts/` to `examples/` and added `prepare_fredkin_state.py`, a Fredkin analog of the Motzkin resource-report example.
+
 ## v0.2.0
 
 - Added exact ancilla-based preparation of the 2-colored Fredkin (Dyck) state on 2 qubits per site, reusing the Motzkin machinery.
