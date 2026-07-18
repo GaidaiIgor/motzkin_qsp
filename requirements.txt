@@ -1,5 +1,0 @@
-numpy
-qiskit
-quimb
-scipy
-matplotlib

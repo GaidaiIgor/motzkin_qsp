@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.0
+
+- Added exact ancilla-based preparation of the 2-colored Fredkin (Dyck) state on 2 qubits per site, reusing the Motzkin machinery.
+- Restructured the repository into an installable src-layout package `spin_chain_state_prep` with functional subpackages: `reference` (Hamiltonians and analytical ground states, formerly `src/`), `encodings` (spin-to-qubit maps), and `prep` (circuit builders, formerly `src_principled_1/`).
+- Split the circuit builders by optimization target: `prep/opt_cx` (`motzkin`, `fredkin`; fewest CX via an O(log N)-qubit height counter) and `prep/opt_qubits` (a single `motzkin` builder on exactly 3N qubits, unifying the formerly separate exact, height-capped, and linear-multiplexor variants), with shared machinery in `prep/common`.
+- Merged the depth-optimized Motzkin preparation into `prep/opt_depth`: merged push/pop swap layers, a sentinel-free color stack, one conjugated carry-chain incrementer per site, and don't-care multiplexor synthesis cut circuit depth to ~0.4x of the CX-optimized builder.
+- Replaced `requirements.txt` with `pyproject.toml`; imports no longer need `sys.path` manipulation.
+- Removed the superseded `src_principled_0/` implementation (recoverable from git history if needed) and moved `prepare_motzkin_state.py` to `scripts/`.
+
 ## v0.1.5
 
 - Replaced multi-controlled-X counter updates with rp_ccx carry chains into clean ancillas borrowed from the idle data tail.
