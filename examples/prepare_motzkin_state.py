@@ -11,9 +11,9 @@ def report_resources(prepare_state_info, chain_lengths, verify):
     :param verify: Whether to compare each transpiled circuit statevector with the exact target state."""
     for chain_length in chain_lengths:
         resource_info = prepare_state_info(chain_length, verify)
-        report = f"N={chain_length}: CX={resource_info["cx"]}, depth={resource_info["depth"]}"
+        report = f"N={chain_length}: CX={resource_info['cx']}, depth={resource_info['depth']}"
         if verify:
-            report += f", fidelity={resource_info["fidelity"]:.10f}"
+            report += f", fidelity={resource_info['fidelity']:.10f}"
         print(report)
 
 

@@ -1,7 +1,8 @@
 """Tests sequential colored Motzkin state-preparation circuits."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
-from typing import Self
 from unittest import TestCase, main as unittest_main
 
 import numpy as np
@@ -28,7 +29,7 @@ TargetIndexBuilder = Callable[[int], list[int]]
 class TestSequentialTargetEnumeration(TestCase):
     """Checks target-basis enumeration used by sequential circuit verification."""
 
-    def test_target_index_count_matches_suffix_count(self: Self):
+    def test_target_index_count_matches_suffix_count(self: TestSequentialTargetEnumeration):
         """Verifies target index enumeration counts equal colored Motzkin suffix counts."""
         for chain_length in range(1, 6):
             with self.subTest(chain_length=chain_length):
@@ -41,7 +42,7 @@ class TestSequentialTargetEnumeration(TestCase):
 class TestSequentialExactPreparation(TestCase):
     """Checks exact sequential state-preparation circuits against uniform colored Motzkin targets."""
 
-    def test_no_ancilla_circuit_prepares_exact_state(self: Self):
+    def test_no_ancilla_circuit_prepares_exact_state(self: TestSequentialExactPreparation):
         """Verifies the no-ancilla sequential circuit for small odd and even chain lengths."""
         for chain_length in (1, 2, 3, 4):
             with self.subTest(chain_length=chain_length):
@@ -49,7 +50,7 @@ class TestSequentialExactPreparation(TestCase):
                 self.assertEqual(circuit.num_qubits, 3 * chain_length)
                 assert_exact_colored_motzkin_state(self, circuit, chain_length, make_no_ancilla_counts, no_ancilla_target_indices)
 
-    def test_forced_linear_decoder_prepares_exact_state(self: Self):
+    def test_forced_linear_decoder_prepares_exact_state(self: TestSequentialExactPreparation):
         """Verifies the linear height-decoder path of the no-ancilla circuit by forcing it on small chains."""
         for chain_length in (2, 3, 4):
             with self.subTest(chain_length=chain_length):
@@ -57,7 +58,7 @@ class TestSequentialExactPreparation(TestCase):
                 self.assertEqual(circuit.num_qubits, 3 * chain_length)
                 assert_exact_colored_motzkin_state(self, circuit, chain_length, make_no_ancilla_counts, no_ancilla_target_indices)
 
-    def test_ancilla_circuit_prepares_exact_state(self: Self):
+    def test_ancilla_circuit_prepares_exact_state(self: TestSequentialExactPreparation):
         """Verifies the explicit-height-ancilla sequential circuit for small odd and even chain lengths."""
         for chain_length in (1, 3, 4):
             with self.subTest(chain_length=chain_length):
@@ -66,7 +67,7 @@ class TestSequentialExactPreparation(TestCase):
                 self.assertEqual(circuit.num_qubits, 3 * chain_length + expected_ancilla_count)
                 assert_exact_colored_motzkin_state(self, circuit, chain_length, make_ancilla_counts, ancilla_target_indices)
 
-    def test_depth_optimized_circuit_prepares_exact_state(self: Self):
+    def test_depth_optimized_circuit_prepares_exact_state(self: TestSequentialExactPreparation):
         """Verifies the depth-optimized height-ancilla sequential circuit for small odd and even chain lengths."""
         for chain_length in (1, 3, 4):
             with self.subTest(chain_length=chain_length):
@@ -75,14 +76,14 @@ class TestSequentialExactPreparation(TestCase):
                 self.assertEqual(circuit.num_qubits, 3 * chain_length + expected_ancilla_count)
                 assert_exact_colored_motzkin_state(self, circuit, chain_length, make_depth_counts, depth_target_indices)
 
-    def test_explicit_maximum_cap_prepares_exact_state(self: Self):
+    def test_explicit_maximum_cap_prepares_exact_state(self: TestSequentialExactPreparation):
         """Verifies the no-ancilla circuit with the height cap set to its maximum useful value stays exact."""
         chain_length = 4
         circuit = colored_motzkin_circuit(chain_length, height_cap=chain_length // 2)
         self.assertEqual(circuit.num_qubits, 3 * chain_length)
         assert_exact_colored_motzkin_state(self, circuit, chain_length, make_no_ancilla_counts, no_ancilla_target_indices)
 
-    def test_resource_info_verifies_transpiled_ancilla_circuit(self: Self):
+    def test_resource_info_verifies_transpiled_ancilla_circuit(self: TestSequentialExactPreparation):
         """Verifies the shared resource-info path runs statevector validation."""
         chain_length = 3
         resource_info = prepare_motzkin_state_info(chain_length, verify=True)
@@ -96,7 +97,7 @@ class TestSequentialExactPreparation(TestCase):
 class TestSequentialCappedPreparation(TestCase):
     """Checks height-capped sequential state preparation."""
 
-    def test_capped_circuit_fidelity_matches_analytic_value(self: Self):
+    def test_capped_circuit_fidelity_matches_analytic_value(self: TestSequentialCappedPreparation):
         """Verifies capped-state fidelity against the exact analytic cap fraction."""
         chain_length = 4
         height_cap = 1

@@ -5,6 +5,8 @@ exact reference constructions, spin-to-qubit encodings, and sequential circuit b
 
 ## Installation
 
+Requires Python 3.10 or newer.
+
 ```
 pip install -e .
 ```

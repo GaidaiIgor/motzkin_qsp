@@ -1,6 +1,7 @@
 """Tests the gate primitives and exact-state guarantees of the optimized ancilla Motzkin circuit."""
 
-from typing import Self
+from __future__ import annotations
+
 from unittest import TestCase, main as unittest_main
 
 import numpy as np
@@ -15,14 +16,14 @@ from spin_chain_state_prep.prep.opt_cx.motzkin import build_completion_counts, c
 class TestRelativePhaseGates(TestCase):
     """Checks that relative-phase gates deviate from their exact versions only on the advertised inputs."""
 
-    def test_rp_ccx_matches_toffoli_up_to_single_phase(self: Self):
+    def test_rp_ccx_matches_toffoli_up_to_single_phase(self: TestRelativePhaseGates):
         """Verifies the relative-phase CCX equals CCX except a -1 phase on |control1, control2, target> = |1, 0, 1>."""
         circuit = QuantumCircuit(3)
         rp_ccx(circuit, 0, 1, 2)
         deviations = permutation_phase_deviations(self, Operator(circuit).data, toffoli_permutation())
         self.assertEqual(deviations, {0b101: -1})
 
-    def test_rp_cswap_matches_fredkin_up_to_single_phase(self: Self):
+    def test_rp_cswap_matches_fredkin_up_to_single_phase(self: TestRelativePhaseGates):
         """Verifies the relative-phase Fredkin equals CSWAP except a -1 phase on |control, q1, q2> = |1, 1, 1>."""
         circuit = QuantumCircuit(3)
         rp_cswap(circuit, 0, 1, 2)
@@ -33,7 +34,7 @@ class TestRelativePhaseGates(TestCase):
 class TestMultiplexedRotation(TestCase):
     """Checks the Gray-code uniformly-controlled Ry synthesis."""
 
-    def test_matches_block_diagonal_rotations_on_cared_values(self: Self):
+    def test_matches_block_diagonal_rotations_on_cared_values(self: TestMultiplexedRotation):
         """Verifies each cared control value receives exactly its Ry angle, with and without free unreachable values."""
         generator = np.random.default_rng(7)
         for control_count in range(6):
@@ -46,7 +47,7 @@ class TestMultiplexedRotation(TestCase):
                     apply_uniformly_controlled_ry(circuit, angles, list(range(control_count)), control_count, care=care)
                     assert_multiplexed_rotation_blocks(self, Operator(circuit).data, angles, care, control_count)
 
-    def test_gray_code_cost_bound(self: Self):
+    def test_gray_code_cost_bound(self: TestMultiplexedRotation):
         """Verifies the CX count never exceeds the optimal dense bound of 2^k."""
         generator = np.random.default_rng(11)
         for control_count in range(1, 6):
@@ -60,7 +61,7 @@ class TestMultiplexedRotation(TestCase):
 class TestControlledHeightStep(TestCase):
     """Checks the carry-chain controlled height increment and decrement."""
 
-    def test_controlled_height_step_with_clean_ancillas(self: Self):
+    def test_controlled_height_step_with_clean_ancillas(self: TestControlledHeightStep):
         """Verifies controlled +/-1 mod 2^w on every height value, with ancillas returned to zero."""
         for num_height_qubits in range(1, 6):
             for direction in (-1, 1):
@@ -80,7 +81,7 @@ class TestControlledHeightStep(TestCase):
 class TestExactPreparationBeyondDenseRange(TestCase):
     """Checks the full circuit on chain lengths too wide for dense statevector simulation."""
 
-    def test_exact_uniform_support_up_to_ten_sites(self: Self):
+    def test_exact_uniform_support_up_to_ten_sites(self: TestExactPreparationBeyondDenseRange):
         """Verifies exact support and uniform positive amplitudes via sparse simulation for num_sites = 7..10."""
         for num_sites in range(7, 11):
             with self.subTest(num_sites=num_sites):
