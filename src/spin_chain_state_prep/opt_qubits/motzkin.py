@@ -163,7 +163,7 @@ def apply_state_controlled_ry(qc, angle, controls, control_states, target, eps=1
     if abs(angle) < eps:
         return
     control_state_value = sum(1 << j for j, state in enumerate(control_states) if state == 1)
-    qc.append(RYGate(angle).control(len(controls), ctrl_state=control_state_value), controls + [target])
+    qc.append(RYGate(angle).control(len(controls), ctrl_state=control_state_value, annotated=True), controls + [target])
 
 
 def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_height=6, force_linear_decoder=False, eps=1e-12):

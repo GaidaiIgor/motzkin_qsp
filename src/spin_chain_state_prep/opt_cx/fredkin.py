@@ -43,7 +43,7 @@ Requires: qiskit (tested with 2.4), numpy.
 import numpy as np
 from qiskit import QuantumCircuit
 
-from spin_chain_state_prep.prep.common import apply_uniformly_controlled_ry, pop_color_stack, prepare_walk_state_info, push_color_stack, report_case
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, pop_color_stack, prepare_walk_state_info, push_color_stack, report_case
 
 
 def build_completion_counts(num_sites):

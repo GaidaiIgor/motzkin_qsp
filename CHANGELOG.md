@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2
+
+- Archived the reference constructions, spin-to-qubit encodings, their tests, and their analysis notebooks on the `archive` branch, then removed them from the main package.
+- Flattened the package by moving `common`, `opt_cx`, `opt_depth`, and `opt_qubits` out of `prep` and updating their import paths.
+- Removed the now-unused direct `scipy` and `quimb` requirements.
+
 ## v0.2.1
 
 - Renamed `scripts/` to `examples/` and added `prepare_fredkin_state.py`, a Fredkin analog of the Motzkin resource-report example.

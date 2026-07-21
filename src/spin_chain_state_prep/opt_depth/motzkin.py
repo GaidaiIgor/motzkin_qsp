@@ -87,7 +87,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit.library import RCCXGate
 from qiskit.quantum_info import Statevector
 
-from spin_chain_state_prep.prep.common import prepare_walk_state_info, report_case
+from spin_chain_state_prep.common import prepare_walk_state_info, report_case
 
 RCCX = RCCXGate()  # Margolus relative-phase Toffoli, 3 CX
 RCCX_INVERSE = RCCXGate().inverse()

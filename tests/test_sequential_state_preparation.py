@@ -10,17 +10,17 @@ from numpy.typing import NDArray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Statevector
 
-from spin_chain_state_prep.prep.opt_cx.motzkin import colored_motzkin_circuit_ancilla
-from spin_chain_state_prep.prep.opt_cx.motzkin import build_completion_counts as make_ancilla_counts
-from spin_chain_state_prep.prep.opt_cx.motzkin import prepare_motzkin_state_info
-from spin_chain_state_prep.prep.opt_cx.motzkin import target_indices as ancilla_target_indices
-from spin_chain_state_prep.prep.opt_depth.motzkin import build_completion_counts as make_depth_counts
-from spin_chain_state_prep.prep.opt_depth.motzkin import colored_motzkin_circuit as colored_motzkin_circuit_depth
-from spin_chain_state_prep.prep.opt_depth.motzkin import target_indices as depth_target_indices
-from spin_chain_state_prep.prep.opt_qubits.motzkin import build_completion_counts as make_no_ancilla_counts
-from spin_chain_state_prep.prep.opt_qubits.motzkin import colored_motzkin_circuit
-from spin_chain_state_prep.prep.opt_qubits.motzkin import fidelity_of_cap
-from spin_chain_state_prep.prep.opt_qubits.motzkin import target_indices as no_ancilla_target_indices
+from spin_chain_state_prep.opt_cx.motzkin import colored_motzkin_circuit_ancilla
+from spin_chain_state_prep.opt_cx.motzkin import build_completion_counts as make_ancilla_counts
+from spin_chain_state_prep.opt_cx.motzkin import prepare_motzkin_state_info
+from spin_chain_state_prep.opt_cx.motzkin import target_indices as ancilla_target_indices
+from spin_chain_state_prep.opt_depth.motzkin import build_completion_counts as make_depth_counts
+from spin_chain_state_prep.opt_depth.motzkin import colored_motzkin_circuit as colored_motzkin_circuit_depth
+from spin_chain_state_prep.opt_depth.motzkin import target_indices as depth_target_indices
+from spin_chain_state_prep.opt_qubits.motzkin import build_completion_counts as make_no_ancilla_counts
+from spin_chain_state_prep.opt_qubits.motzkin import colored_motzkin_circuit
+from spin_chain_state_prep.opt_qubits.motzkin import fidelity_of_cap
+from spin_chain_state_prep.opt_qubits.motzkin import target_indices as no_ancilla_target_indices
 
 CountBuilder = Callable[[int], list[list[int]]]
 TargetIndexBuilder = Callable[[int], list[int]]

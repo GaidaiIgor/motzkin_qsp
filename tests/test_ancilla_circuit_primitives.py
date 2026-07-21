@@ -9,8 +9,8 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator
 
-from spin_chain_state_prep.prep.common import apply_uniformly_controlled_ry, controlled_height_step, rp_ccx, rp_cswap
-from spin_chain_state_prep.prep.opt_cx.motzkin import build_completion_counts, colored_motzkin_circuit_ancilla, target_indices
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_height_step, rp_ccx, rp_cswap
+from spin_chain_state_prep.opt_cx.motzkin import build_completion_counts, colored_motzkin_circuit_ancilla, target_indices
 
 
 class TestRelativePhaseGates(TestCase):

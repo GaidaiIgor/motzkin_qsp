@@ -1,6 +1,6 @@
 """Reports transpiled resources for exact 2-colored Fredkin state circuits."""
 
-from spin_chain_state_prep.prep.opt_cx.fredkin import prepare_fredkin_state_info
+from spin_chain_state_prep.opt_cx.fredkin import prepare_fredkin_state_info
 
 def main():
     """Prepares exact circuits for a local range of even chain lengths and prints resource counts."""
