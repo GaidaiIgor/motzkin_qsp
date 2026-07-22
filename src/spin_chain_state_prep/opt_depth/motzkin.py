@@ -34,7 +34,7 @@ count by ~25% and the CX depth by ~60% against the baseline it was measured on
    nothing on flat -- one adder instead of two. The adder is the carry-chain
    construction, 2(w-1) Toffolis + w CNOTs, with w-1 clean ancillas borrowed
    from the idle |0> data qubits between the current site and the stack
-   window (with an MCX-ladder fallback when the pool is short, near the end).
+   window.
 
 4. Pipeline-friendly ordering. Within a site the counter update is issued
    before the stack layers (disjoint wires, they commute). The next site's
@@ -53,14 +53,11 @@ count by ~25% and the CX depth by ~60% against the baseline it was measured on
    Rotations stay exact; only unreachable branches carry synthesis-chosen
    angles.
 
-6. Relative-phase Toffolis in all compute/uncompute pairs. Every Toffoli in
-   the carry chain and in the MCX AND-ladder is paired with its inverse on
-   identical control values, so Margolus RCCX gates (3 CX) replace full
-   Toffolis (6 CX) with all relative phases cancelling exactly. The only
-   full Toffolis left are the per-site color write ccx(u, c_i, x0) and the
-   target flip of the rare MCX fallback. Both gadgets are verified
-   exhaustively in the test suite, amplitudes compared including phase, for
-   every counter width and MCX size any chain length produces.
+6. Shared phase-clean height update. The builder reuses update_height with
+   the CX-optimized builder while supplying its depth-specific increment
+   decomposition. Wider carry chains pair every relative-phase Toffoli with
+   its inverse on identical control values, so all relative phases cancel
+   exactly. The counter action is verified exhaustively, including phase.
 
 Measured against the pre-merge baseline (qiskit 2.5, optimization_level=3):
 
@@ -86,9 +83,9 @@ from qiskit import QuantumCircuit
 from qiskit.circuit.library import RCCXGate
 
 from spin_chain_state_prep.common import apply_recursive_uniformly_controlled_ry, build_motzkin_completion_counts, motzkin_down_step_angle, \
-    motzkin_up_step_angle
+    motzkin_up_step_angle, update_height
 
-RCCX = RCCXGate()  # Margolus relative-phase Toffoli, 3 CX
+RCCX = RCCXGate()
 RCCX_INVERSE = RCCXGate().inverse()
 
 
@@ -158,68 +155,25 @@ def apply_prefix_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[flo
     return np.concatenate([mean + effective_delta, mean - effective_delta])
 
 
-def apply_mcx_with_borrowed_ancillas(qc: QuantumCircuit, controls: list[int], target: int, borrowed_ancillas: list[int]):
-    """Applies a multi-controlled X via the clean-ancilla AND-ladder: 2k-3 Toffolis for k controls.
-    Every ladder gate is paired with its inverse on identical control values, so Margolus
-    relative-phase Toffolis (3 CX) replace full Toffolis with all phases cancelling exactly;
-    only the target flip needs a full Toffoli. Falls back to qiskit's built-in mcx when
-    the ancilla pool is too small.
-    :param qc: Circuit receiving the gate sequence.
-    :param controls: Control qubits.
-    :param target: Target qubit.
-    :param borrowed_ancillas: Clean |0> qubits available for the ladder (returned clean)."""
-    num_controls = len(controls)
-    if num_controls == 0:
-        qc.x(target)
-        return
-    if num_controls == 1:
-        qc.cx(controls[0], target)
-        return
-    if num_controls == 2:
-        qc.ccx(controls[0], controls[1], target)
-        return
-    num_needed = num_controls - 2
-    if len(borrowed_ancillas) < num_needed:
-        qc.mcx(list(controls), target)
-        return
-    ladder = borrowed_ancillas[:num_needed]
-    qc.append(RCCX, [controls[0], controls[1], ladder[0]])
-    for j in range(num_needed - 1):
-        qc.append(RCCX, [ladder[j], controls[j + 2], ladder[j + 1]])
-    qc.ccx(ladder[-1], controls[-1], target)
-    for j in range(num_needed - 2, -1, -1):
-        qc.append(RCCX_INVERSE, [ladder[j], controls[j + 2], ladder[j + 1]])
-    qc.append(RCCX_INVERSE, [controls[0], controls[1], ladder[0]])
-
-
 def apply_controlled_increment(qc: QuantumCircuit, control: int, register_bits: list[int], borrowed_ancillas: list[int]):
-    """Applies +1 (mod 2^len(register_bits)) to a little-endian register when control = 1.
-    Uses the carry-chain construction, 2(w-1) Toffolis + w CNOTs with w-1 clean ancillas;
-    each carry is uncomputed by the inverse Margolus gate before its own controls are
-    modified, so all relative phases cancel exactly. Falls back to an MSB-first MCX
-    ripple when the ancilla pool is too small.
-    :param qc: Circuit receiving the gate sequence.
-    :param control: Control qubit enabling the increment.
+    """Applies a depth-optimized controlled increment to a little-endian register using clean borrowed ancillas.
+    :param qc: Circuit receiving the increment.
+    :param control: Qubit enabling the increment.
     :param register_bits: Register qubits in little-endian order.
-    :param borrowed_ancillas: Clean |0> qubits available for the carry chain (returned clean)."""
-    width = len(register_bits)
-    if width == 0:
+    :param borrowed_ancillas: Clean temporary qubits used for the carry chain."""
+    if not register_bits:
         return
-    if width == 1:
+    if len(register_bits) == 1:
         qc.cx(control, register_bits[0])
         return
-    if len(borrowed_ancillas) >= width - 1:
-        carries = borrowed_ancillas[:width - 1]
-        qc.append(RCCX, [control, register_bits[0], carries[0]])
-        for j in range(1, width - 1):
-            qc.append(RCCX, [carries[j - 1], register_bits[j], carries[j]])
-        for j in range(width - 1, 0, -1):
-            qc.cx(carries[j - 1], register_bits[j])
-            qc.append(RCCX_INVERSE, [carries[j - 2] if j >= 2 else control, register_bits[j - 1], carries[j - 1]])
-        qc.cx(control, register_bits[0])
-    else:
-        for j in range(width - 1, -1, -1):
-            apply_mcx_with_borrowed_ancillas(qc, [control] + register_bits[:j], register_bits[j], borrowed_ancillas)
+    carries = borrowed_ancillas[:len(register_bits) - 1]
+    qc.append(RCCX, [control, register_bits[0], carries[0]])
+    for j in range(1, len(register_bits) - 1):
+        qc.append(RCCX, [carries[j - 1], register_bits[j], carries[j]])
+    for j in range(len(register_bits) - 1, 0, -1):
+        qc.cx(carries[j - 1], register_bits[j])
+        qc.append(RCCX_INVERSE, [carries[j - 2] if j >= 2 else control, register_bits[j - 1], carries[j - 1]])
+    qc.cx(control, register_bits[0])
 
 
 def colored_motzkin_circuit(num_sites: int) -> QuantumCircuit:
@@ -288,20 +242,11 @@ def colored_motzkin_circuit(num_sites: int) -> QuantumCircuit:
         color_and_stack = [c(i)] + stack_slots
         color_stack_reversal_pairs = [(color_and_stack[j], color_and_stack[top_stack_slot + 1 - j]) for j in range((top_stack_slot + 2) // 2)]
 
-        if can_pop:
-            # (4) counter += 1 (up) / -= 1 (down) FIRST: releases the counter early so the
-            # next site's rotations pipeline under this site's stack layers. The
-            # u-xor-d control lives on the d-wire itself inside CX(u, d) conversion
-            # windows -- no extra scratch qubit, same CX count.
-            updated_height_bits = height_bits[:max(min(max_h, i + 1, num_sites - i - 1).bit_length(), len(active_height_bits))]
-            for bit in updated_height_bits:
-                qc.cx(d(i), bit)  # X-conjugation of the register on the down branch
-            qc.cx(u(i), d(i))  # d-wire now holds u xor d
-            apply_controlled_increment(qc, d(i), updated_height_bits, borrowed_ancillas)
-            qc.cx(u(i), d(i))  # restore d
-            for bit in updated_height_bits:
-                qc.cx(d(i), bit)
+        # (4) counter += 1 (up) / -= 1 (down) FIRST, releasing it before the stack layers
+        outgoing_height_bits = height_bits[:min(max_h, i + 1, num_sites - i - 1).bit_length()]
+        update_height(qc, u(i), d(i), outgoing_height_bits, active_height_bits, borrowed_ancillas, apply_controlled_increment)
 
+        if can_pop:
             # (5) merged stack shift (second u-xor-d window for the shared layer s2')
             qc.cx(u(i), d(i))
             for slot_a, slot_b in stack_reversal_pairs:
@@ -313,8 +258,6 @@ def colored_motzkin_circuit(num_sites: int) -> QuantumCircuit:
                 qc.cswap(d(i), slot_a, slot_b)
             qc.ccx(u(i), c(i), stack(0))  # push: write the color to the top slot
         else:
-            updated_height_bits = height_bits[:min(max_h, i + 1, num_sites - i - 1).bit_length()]
-            apply_controlled_increment(qc, u(i), updated_height_bits, borrowed_ancillas)
             for slot_a, slot_b in stack_reversal_pairs:
                 qc.cswap(u(i), slot_a, slot_b)
             for slot_a, slot_b in stack_tail_reversal_pairs:

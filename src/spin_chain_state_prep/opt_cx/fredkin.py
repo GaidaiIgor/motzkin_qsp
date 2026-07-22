@@ -41,7 +41,7 @@ Requires: qiskit (tested with 2.4), numpy."""
 import numpy as np
 from qiskit import QuantumCircuit
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, pop_color_stack, push_color_stack
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_height_step, pop_color_stack, push_color_stack
 
 
 def build_completion_counts(num_sites: int) -> list[list[int]]:
@@ -107,13 +107,15 @@ def colored_fredkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
         # (3) push, controlled on u_i: shift colors up, copy c_i on top, counter += 1
         max_prepush_stack_len = min(i, num_sites - i - 2)
         outgoing_height_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
-        push_color_stack(qc, u(i), c(i), [stack(k) for k in range(max_prepush_stack_len + 1)], outgoing_height_bits, clean_tail(i))
+        controlled_height_step(qc, u(i), outgoing_height_bits, clean_tail(i))
+        push_color_stack(qc, u(i), c(i), [stack(k) for k in range(max_prepush_stack_len + 1)])
 
         # (4) pop, controlled on NOT u_i (every non-up site is a down step):
         # conjugate u_i with X, then c_i <- top color, shift colors down, counter -= 1
         if current_max_h >= 1:  # no down step at site 0
             qc.x(u(i))
-            pop_color_stack(qc, u(i), c(i), [stack(k) for k in range(current_max_h)], active_height_bits, clean_tail(i))
+            controlled_height_step(qc, u(i), active_height_bits, clean_tail(i), -1)
+            pop_color_stack(qc, u(i), c(i), [stack(k) for k in range(current_max_h)])
             qc.x(u(i))
 
     # site num_sites - 1: a forced down step from height 1. The top color already

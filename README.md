@@ -32,7 +32,7 @@ For the plotting utility, install its optional dependencies: ``pip install -e .[
 │       │   ├── fredkin.py              # exact Fredkin state
 │       │   └── motzkin.py              # exact Motzkin state
 │       ├── opt_depth/                  # lowest depth via merged shifts and pipelined counter updates
-│       │   └── motzkin.py              # exact Motzkin state, ~0.4x the depth of opt_cx
+│       │   └── motzkin.py              # exact Motzkin state with the lowest depth at large N
 │       └── opt_qubits/                 # fewest qubits: exactly 3N data qubits, no ancillas
 │           └── motzkin.py              # exact or capped state via multiplexed or linear rotations
 └── tests/                              # circuit and state-preparation tests

@@ -10,9 +10,9 @@ from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
 from spin_chain_state_prep.common import apply_uniformly_controlled_ry, build_motzkin_completion_counts, controlled_height_step, \
-    motzkin_target_indices, rp_ccx, rp_cswap
+    motzkin_target_indices, rp_ccx, rp_cswap, update_height
 from spin_chain_state_prep.opt_cx.motzkin import colored_motzkin_circuit_ancilla
-from spin_chain_state_prep.opt_depth.motzkin import apply_controlled_increment, apply_mcx_with_borrowed_ancillas
+from spin_chain_state_prep.opt_depth.motzkin import apply_controlled_increment
 
 
 class TestRelativePhaseGates(TestCase):
@@ -70,7 +70,7 @@ class TestControlledHeightStep(TestCase):
                 with self.subTest(num_height_qubits=num_height_qubits, direction=direction):
                     ancilla_count = max(0, num_height_qubits - 1)
                     circuit = QuantumCircuit(1 + num_height_qubits + ancilla_count)
-                    controlled_height_step(direction, circuit, 0, list(range(1, 1 + num_height_qubits)), list(range(1 + num_height_qubits, circuit.num_qubits)))
+                    controlled_height_step(circuit, 0, list(range(1, 1 + num_height_qubits)), list(range(1 + num_height_qubits, circuit.num_qubits)), direction)
                     matrix = Operator(circuit).data
                     for control_value in (0, 1):
                         for height_value in range(2 ** num_height_qubits):
@@ -79,13 +79,26 @@ class TestControlledHeightStep(TestCase):
                             expected_index = control_value | (expected_height << 1)
                             self.assertAlmostEqual(abs(matrix[expected_index, input_index] - 1), 0, places=9)
 
+    def test_bidirectional_height_update_is_phase_clean(self: TestControlledHeightStep):
+        """Verifies the shared up/down height update on every reachable control and counter value."""
+        for register_width in range(1, 6):
+            num_qubits = 2 * register_width + 1
+            register_bits = list(range(2, register_width + 2))
+            ancillas = list(range(register_width + 2, num_qubits))
+            for up_control, down_control, change in ((0, 0, 0), (1, 0, 1), (0, 1, -1)):
+                for register_value in range(2 ** register_width):
+                    with self.subTest(register_width=register_width, up_control=up_control, down_control=down_control, register_value=register_value):
+                        bits = [up_control, down_control] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
+                        circuit = basis_circuit(num_qubits, bits)
+                        update_height(circuit, 0, 1, register_bits, register_bits, ancillas)
+                        expected_value = (register_value + change) % 2 ** register_width
+                        expected_bits = [up_control, down_control] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
+                        expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
+                        self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
 
-class TestDepthGadgets(TestCase):
-    """Checks the depth-optimized RCCX gadgets exhaustively, including relative phases."""
-
-    def test_controlled_increment_is_phase_clean(self: TestDepthGadgets):
-        """Verifies controlled increments on every basis input and returns all ancillas to zero."""
-        for register_width in (2, 3, 4, 5):
+    def test_depth_increment_is_phase_clean(self: TestControlledHeightStep):
+        """Verifies the depth-specific increment implementation on every control and counter value."""
+        for register_width in range(2, 6):
             num_qubits = 2 * register_width
             for control_value in (0, 1):
                 for register_value in range(2 ** register_width):
@@ -95,21 +108,6 @@ class TestDepthGadgets(TestCase):
                         apply_controlled_increment(circuit, 0, list(range(1, register_width + 1)), list(range(register_width + 1, num_qubits)))
                         expected_value = (register_value + control_value) % 2 ** register_width
                         expected_bits = [control_value] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
-                        expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
-                        self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
-
-    def test_borrowed_ancilla_mcx_is_phase_clean(self: TestDepthGadgets):
-        """Verifies borrowed-ancilla MCX gates on every basis input and returns all ancillas to zero."""
-        for num_controls in (3, 4, 5):
-            num_qubits = 2 * num_controls - 1
-            for control_value in range(2 ** num_controls):
-                for initial_target in (0, 1):
-                    with self.subTest(num_controls=num_controls, control_value=control_value, initial_target=initial_target):
-                        bits = [(control_value >> j) & 1 for j in range(num_controls)] + [initial_target] + [0] * (num_controls - 2)
-                        circuit = basis_circuit(num_qubits, bits)
-                        apply_mcx_with_borrowed_ancillas(circuit, list(range(num_controls)), num_controls, list(range(num_controls + 1, num_qubits)))
-                        expected_target = initial_target ^ (control_value == 2 ** num_controls - 1)
-                        expected_bits = [(control_value >> j) & 1 for j in range(num_controls)] + [expected_target] + [0] * (num_controls - 2)
                         expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
                         self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
 

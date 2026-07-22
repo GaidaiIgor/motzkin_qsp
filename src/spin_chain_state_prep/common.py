@@ -8,6 +8,8 @@ steps, packed color-stack updates, and transpile-and-verify reporting.
 
 Requires: qiskit (tested with 2.4), numpy."""
 
+from collections.abc import Callable
+
 import numpy as np
 from numpy import ndarray
 from qiskit import QuantumCircuit, transpile
@@ -217,13 +219,13 @@ def rp_cswap(qc: QuantumCircuit, control: int, q1: int, q2: int):
     qc.cx(q2, q1)
 
 
-def controlled_height_step(direction: int, qc: QuantumCircuit, control: int, height_bits: list[int], ancillas: list[int]):
+def controlled_height_step(qc: QuantumCircuit, control: int, height_bits: list[int], ancillas: list[int], direction: int = 1):
     """Applies one controlled step to a little-endian binary height counter.
-    :param direction: Step direction, +1 for increment and -1 for decrement.
     :param qc: Circuit receiving the composed counter-update sub-circuit.
     :param control: Control qubit enabling the update.
     :param height_bits: Height-counter qubits in little-endian order.
-    :param ancillas: Clean temporary qubits available for carry computation."""
+    :param ancillas: Clean temporary qubits available for carry computation.
+    :param direction: Step direction, +1 for increment and -1 for decrement."""
     assert direction in (-1, 1), "direction must be +1 or -1"
     qubits = [control, *height_bits]
     if len(height_bits) >= 3:
@@ -250,33 +252,50 @@ def controlled_height_step(direction: int, qc: QuantumCircuit, control: int, hei
     qc.compose(subcircuit.inverse() if direction == -1 else subcircuit, qubits=qubits, inplace=True)
 
 
-def push_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int], height_bits: list[int], borrowed_ancillas: list[int]):
-    """Pushes a copy of a color qubit onto the packed color stack and increments the height counter, controlled on one qubit.
+def update_height(qc: QuantumCircuit, up_control: int, down_control: int, outgoing_height_bits: list[int], active_height_bits: list[int],
+                  borrowed_ancillas: list[int], controlled_increment: Callable = controlled_height_step):
+    """Updates a binary height counter by +1 on an up step and -1 on a down step through one controlled increment.
+    :param qc: Circuit receiving the counter update.
+    :param up_control: Qubit indicating an up step.
+    :param down_control: Qubit indicating a down step.
+    :param outgoing_height_bits: Counter bits needed after the current step, in little-endian order.
+    :param active_height_bits: Counter bits that can be active before the current step, in little-endian order.
+    :param borrowed_ancillas: Clean temporary qubits available for carry computation.
+    :param controlled_increment: Controlled-increment implementation used for the carry computation."""
+    if not active_height_bits:
+        controlled_increment(qc, up_control, outgoing_height_bits, borrowed_ancillas)
+        return
+    updated_height_bits = outgoing_height_bits if len(outgoing_height_bits) >= len(active_height_bits) else active_height_bits
+    for bit in updated_height_bits:
+        qc.cx(down_control, bit)
+    qc.cx(up_control, down_control)
+    controlled_increment(qc, down_control, updated_height_bits, borrowed_ancillas)
+    qc.cx(up_control, down_control)
+    for bit in updated_height_bits:
+        qc.cx(down_control, bit)
+
+
+def push_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
+    """Pushes a copy of a color qubit onto the packed color stack, controlled on one qubit.
     On the control = 1 branch every swap moves a color into a just-vacated |0> slot and the new top slot is |0>,
     so the relative-phase gates are exact.
     :param qc: Circuit receiving the push sub-circuit.
     :param control: Control qubit enabling the push (the up flag).
     :param color_qubit: Qubit whose color is copied to the top of the stack.
-    :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy after the push.
-    :param height_bits: Height-counter qubits in little-endian order, wide enough for the post-push height.
-    :param borrowed_ancillas: Qubits known to be |0> on the support, available for the counter carry chain."""
-    controlled_height_step(+1, qc, control, height_bits, borrowed_ancillas)
+    :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy after the push."""
     for k in range(len(stack_qubits) - 2, -1, -1):  # controlled shift away from the top
         rp_cswap(qc, control, stack_qubits[k], stack_qubits[k + 1])
     rp_ccx(qc, control, color_qubit, stack_qubits[0])  # top of stack <- color
 
 
-def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int], height_bits: list[int], borrowed_ancillas: list[int]):
-    """Pops the top stack color into a color qubit and decrements the height counter, controlled on one qubit.
+def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
+    """Pops the top stack color into a color qubit, controlled on one qubit.
     The color qubit must be |0> on the control = 1 branch and every swap moves a color into a just-vacated slot,
     so the relative-phase gates are exact.
     :param qc: Circuit receiving the pop sub-circuit.
     :param control: Control qubit enabling the pop (the down flag).
     :param color_qubit: Qubit receiving the popped color; |0> whenever control = 1.
-    :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy before the pop.
-    :param height_bits: Height-counter qubits in little-endian order, wide enough for the pre-pop height.
-    :param borrowed_ancillas: Qubits known to be |0> on the support, available for the counter carry chain."""
-    controlled_height_step(-1, qc, control, height_bits, borrowed_ancillas)
+    :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy before the pop."""
     rp_cswap(qc, control, stack_qubits[0], color_qubit)  # move out the forced color
     for k in range(len(stack_qubits) - 1):  # controlled shift toward the top
         rp_cswap(qc, control, stack_qubits[k], stack_qubits[k + 1])

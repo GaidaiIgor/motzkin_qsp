@@ -22,6 +22,10 @@ the counter. The final site copies the remaining height bit into the down flag
 and returns the counter to |0>, so the output state lives entirely on the data
 register.
 
+The mutually exclusive up and down branches share one controlled increment.
+The down flag complements the counter around an increment controlled by
+``up XOR down``, turning that increment into a decrement on the down branch.
+
 Correctness invariant: on every basis path the counter equals the bracket
 height, and every relative-phase gate is exact on the reachable support. The
 counter is returned to |0> at the final site, so it factorizes out and the data
@@ -29,13 +33,13 @@ qubits hold the pure Motzkin state.
 
 Qubit budget: 3 * num_sites data qubits + num_height_qubits = ceil(log2(num_sites/2+1)) ancillas.
 
-Requires: qiskit (tested with 2.4), numpy."""
+Requires: qiskit (tested with 2.5), numpy."""
 
 import numpy as np
 from qiskit import QuantumCircuit
 
 from spin_chain_state_prep.common import apply_uniformly_controlled_ry, build_motzkin_completion_counts, motzkin_down_step_angle, \
-    motzkin_up_step_angle, pop_color_stack, push_color_stack
+    motzkin_up_step_angle, pop_color_stack, push_color_stack, update_height
 
 
 def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
@@ -97,14 +101,17 @@ def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
 
-        # (4) push, controlled on u_i: shift colors up, copy c_i on top, counter += 1
+        # (4) counter += 1 on up and -= 1 on down through one increment controlled by u_i xor d_i
         max_prepush_stack_len = min(i, num_sites - i - 2)
         outgoing_height_bits = list(height[:min(i + 1, num_sites - i - 1).bit_length()])
-        push_color_stack(qc, u(i), c(i), [stack(k) for k in range(max_prepush_stack_len + 1)], outgoing_height_bits, clean_tail(i))
+        update_height(qc, u(i), d(i), outgoing_height_bits, active_height_bits, clean_tail(i))
 
-        # (5) pop, controlled on d_i: c_i <- top color, shift colors down, counter -= 1
+        # (5) push, controlled on u_i: shift colors up and copy c_i on top
+        push_color_stack(qc, u(i), c(i), [stack(k) for k in range(max_prepush_stack_len + 1)])
+
+        # (6) pop, controlled on d_i: c_i <- top color and shift colors down
         if current_max_h >= 1:  # no down step at site 0
-            pop_color_stack(qc, d(i), c(i), [stack(k) for k in range(current_max_h)], active_height_bits, clean_tail(i))
+            pop_color_stack(qc, d(i), c(i), [stack(k) for k in range(current_max_h)])
 
     # site num_sites - 1: height in {0,1}; the top color already sits on c(num_sites - 1) (= stack
     # bit 0) and d(num_sites - 1) (= stack bit 1) is |0>, so the site only needs its
