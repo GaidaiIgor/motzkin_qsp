@@ -1,15 +1,13 @@
-"""
-Shared circuit machinery for height-counter walk-state preparation.
+"""Shares circuit machinery and target enumeration for walk-state preparation.
 ================================================================================
 
 Functions used by both the colored Motzkin and colored Fredkin state-preparation
-circuits: Gray-code uniformly-controlled R_y synthesis with don't-care angle
+circuits: Motzkin target-basis enumeration, Gray-code uniformly-controlled R_y synthesis with don't-care angle
 completion, relative-phase CCX / CSWAP gates, a borrowed-ancilla controlled
 height-counter step, controlled push / pop of a packed color stack, and a
 transpile-and-verify report helper.
 
-Requires: qiskit (tested with 2.4), numpy.
-"""
+Requires: qiskit (tested with 2.4), numpy."""
 
 import numpy as np
 from numpy import ndarray
@@ -17,7 +15,39 @@ from qiskit import QuantumCircuit, transpile
 from qiskit.quantum_info import Statevector
 
 
-def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10, care: ndarray[bool] = None):
+def motzkin_target_indices(num_sites: int) -> list[int]:
+    """Returns little-endian basis indices of all 2-colored Motzkin words in the shared 3-qubit site encoding.
+    :param num_sites: Number of spin-2 sites in the Motzkin chain.
+    :return: Basis indices whose encoded words are balanced and color matched."""
+    def rec(pos: int, stack: list[int], idx: int):
+        """Adds valid encoded Motzkin words through a depth-first traversal.
+        :param pos: Index of the next site to encode.
+        :param stack: Colors of unmatched up steps in traversal order.
+        :param idx: Little-endian basis index encoded so far."""
+        if pos == num_sites:
+            if not stack:
+                indices.append(idx)
+            return
+        if len(stack) > num_sites - pos:
+            return
+        bit = 3 * pos
+        rec(pos + 1, stack, idx)
+        for color in (0, 1):
+            stack.append(color)
+            rec(pos + 1, stack, idx | (1 << bit) | (color << (bit + 2)))
+            stack.pop()
+        if stack:
+            color = stack.pop()
+            rec(pos + 1, stack, idx | (1 << (bit + 1)) | (color << (bit + 2)))
+            stack.append(color)
+
+    indices = []
+    rec(0, [], 0)
+    return indices
+
+
+def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10,
+                                  care: ndarray[bool] | None = None):
     """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
     :param qc: Circuit receiving the multiplexed rotation.
     :param angles: Rotation angles indexed by control-register value.
@@ -186,7 +216,8 @@ def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qu
     controlled_height_step(-1, qc, control, height_bits, borrowed_ancillas)
 
 
-def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits: int, num_words: int, target_index_list: list[int] | None) -> dict:
+def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits: int, num_words: int,
+                            target_index_list: list[int] | None) -> dict[str, int | float]:
     """Transpiles a walk-state preparation circuit and optionally verifies its statevector against the target superposition.
     :param qc: State-preparation circuit with the data qubits at indices below num_data_qubits and ancillas above.
     :param num_sites: Number of chain sites, recorded in the report.
@@ -207,16 +238,3 @@ def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits:
         info["fidelity"] = abs(np.conj(psi) @ target_state) ** 2
         info["leak"] = 1 - float(np.sum(np.abs(psi[idxs]) ** 2))
     return info
-
-
-def report_case(info: dict, state_label: str, qubits_per_site: int):
-    """Prints the historical one-line resource report for a prepared walk state.
-    :param info: Report dictionary produced by prepare_walk_state_info.
-    :param state_label: Walk family name used in the report text, e.g. "Motzkin" or "Fredkin".
-    :param qubits_per_site: Number of data qubits per chain site."""
-    print(f"num_sites={info['num_sites']}:  qubits = {info['qubits']} (={qubits_per_site} * num_sites + {info['ancillas']} anc),  "
-          f"num_words = {info['num_words']} {state_label} words,  CX after transpile = {info['cx']},  "
-          f"depth = {info['depth']}")
-    if "fidelity" in info:
-        print(f"        statevector check: fidelity = {info['fidelity']:.12f}, "
-              f"leakage outside {state_label} (ancilla=0) subspace = {info['leak']:.2e}")

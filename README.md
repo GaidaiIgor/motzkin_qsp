@@ -26,12 +26,10 @@ For the notebooks, install the plotting extra: ``pip install -e .[notebooks]``
 │       ├── opt_cx/                     # fewest CX: O(log N)-qubit height counter
 │       │   ├── fredkin.py              # exact Fredkin state
 │       │   └── motzkin.py              # exact Motzkin state
-│       ├── opt_depth/                  # lowest depth: merged push/pop shift layers,
-│       │   │                           #   pipelined counter updates, don't-care synthesis
+│       ├── opt_depth/                  # lowest depth via merged shifts and pipelined counter updates
 │       │   └── motzkin.py              # exact Motzkin state, ~0.4x the depth of opt_cx
 │       └── opt_qubits/                 # fewest qubits: exactly 3N data qubits, no ancillas
-│           └── motzkin.py              # exact or height-capped Motzkin state; multiplexed
-│                                       #   or linear-decoded rotations, whichever is cheaper
+│           └── motzkin.py              # exact or capped state via multiplexed or linear rotations
 └── tests/                              # circuit and state-preparation tests
 ```
 

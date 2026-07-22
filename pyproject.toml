@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-notebooks = ["matplotlib"]
+notebooks = ["matplotlib", "pylatexenc"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

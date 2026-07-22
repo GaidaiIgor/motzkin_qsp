@@ -7,10 +7,11 @@ from unittest import TestCase, main as unittest_main
 import numpy as np
 from numpy import ndarray
 from qiskit import QuantumCircuit
-from qiskit.quantum_info import Operator
+from qiskit.quantum_info import Operator, Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_height_step, rp_ccx, rp_cswap
-from spin_chain_state_prep.opt_cx.motzkin import build_completion_counts, colored_motzkin_circuit_ancilla, target_indices
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_height_step, motzkin_target_indices, rp_ccx, rp_cswap
+from spin_chain_state_prep.opt_cx.motzkin import build_completion_counts, colored_motzkin_circuit_ancilla
+from spin_chain_state_prep.opt_depth.motzkin import apply_controlled_increment, apply_mcx_with_borrowed_ancillas
 
 
 class TestRelativePhaseGates(TestCase):
@@ -78,6 +79,40 @@ class TestControlledHeightStep(TestCase):
                             self.assertAlmostEqual(abs(matrix[expected_index, input_index] - 1), 0, places=9)
 
 
+class TestDepthGadgets(TestCase):
+    """Checks the depth-optimized RCCX gadgets exhaustively, including relative phases."""
+
+    def test_controlled_increment_is_phase_clean(self: TestDepthGadgets):
+        """Verifies controlled increments on every basis input and returns all ancillas to zero."""
+        for register_width in (2, 3, 4, 5):
+            num_qubits = 2 * register_width
+            for control_value in (0, 1):
+                for register_value in range(2 ** register_width):
+                    with self.subTest(register_width=register_width, control_value=control_value, register_value=register_value):
+                        bits = [control_value] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
+                        circuit = basis_circuit(num_qubits, bits)
+                        apply_controlled_increment(circuit, 0, list(range(1, register_width + 1)), list(range(register_width + 1, num_qubits)))
+                        expected_value = (register_value + control_value) % 2 ** register_width
+                        expected_bits = [control_value] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
+                        expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
+                        self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
+
+    def test_borrowed_ancilla_mcx_is_phase_clean(self: TestDepthGadgets):
+        """Verifies borrowed-ancilla MCX gates on every basis input and returns all ancillas to zero."""
+        for num_controls in (3, 4, 5):
+            num_qubits = 2 * num_controls - 1
+            for control_value in range(2 ** num_controls):
+                for initial_target in (0, 1):
+                    with self.subTest(num_controls=num_controls, control_value=control_value, initial_target=initial_target):
+                        bits = [(control_value >> j) & 1 for j in range(num_controls)] + [initial_target] + [0] * (num_controls - 2)
+                        circuit = basis_circuit(num_qubits, bits)
+                        apply_mcx_with_borrowed_ancillas(circuit, list(range(num_controls)), num_controls, list(range(num_controls + 1, num_qubits)))
+                        expected_target = initial_target ^ (control_value == 2 ** num_controls - 1)
+                        expected_bits = [(control_value >> j) & 1 for j in range(num_controls)] + [expected_target] + [0] * (num_controls - 2)
+                        expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
+                        self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
+
+
 class TestExactPreparationBeyondDenseRange(TestCase):
     """Checks the full circuit on chain lengths too wide for dense statevector simulation."""
 
@@ -89,10 +124,22 @@ class TestExactPreparationBeyondDenseRange(TestCase):
                 basis_indices, amplitudes = sparse_simulate(circuit)
                 order = np.argsort(basis_indices)
                 basis_indices, amplitudes = basis_indices[order], amplitudes[order]
-                expected_indices = np.array(sorted(target_indices(num_sites)), dtype=np.int64)
+                expected_indices = np.array(sorted(motzkin_target_indices(num_sites)), dtype=np.int64)
                 self.assertTrue(np.array_equal(basis_indices, expected_indices))
                 num_words = build_completion_counts(num_sites)[num_sites][0]
                 self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(num_words))), 1e-10)
+
+
+def basis_circuit(num_qubits: int, bits: list[int]) -> QuantumCircuit:
+    """Builds a computational-basis circuit from a little-endian bit list.
+    :param num_qubits: Number of qubits in the circuit.
+    :param bits: Initial bit value for each qubit.
+    :return: Quantum circuit preparing the requested basis state."""
+    circuit = QuantumCircuit(num_qubits)
+    for qubit, bit in enumerate(bits):
+        if bit:
+            circuit.x(qubit)
+    return circuit
 
 
 def toffoli_permutation() -> ndarray[int]:

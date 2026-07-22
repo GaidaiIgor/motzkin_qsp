@@ -1,10 +1,9 @@
-"""
-Prepares the spin-2 (2-colored) Motzkin state on exactly 3 * num_sites data
+"""Prepares the spin-2 (2-colored) Motzkin state on exactly 3 * num_sites data
 qubits with no ancillas, with an optional height cap for cheaper approximation.
 ================================================================================
 
 Builds a site-by-site state-preparation circuit for the standard
-3-qubits-per-site encoding.  A dynamic-programming table stores the number of
+3-qubits-per-site encoding. A dynamic-programming table stores the number of
 valid colored Motzkin completions for each remaining length and current height.
 Those counts set the local up, down, and flat branch probabilities.
 
@@ -27,49 +26,48 @@ Height cap
 ----------
 With ``height_cap = L`` the completion counts are recomputed with heights
 capped at L, and the circuit telescopes to the exact uniform superposition
-over only the Motzkin words of maximum height <= L.  The fidelity against the
-full state is analytic: fidelity_of_cap(num_sites, L) = M_L / M.  The stack
+over only the Motzkin words of maximum height <= L. The fidelity against the
+full state is analytic: fidelity_of_cap(num_sites, L) = M_L / M. The stack
 register, every rotation, and every shift chain shrink with the cap, giving a
 favorable CX-vs-fidelity trade because the walk weight concentrates at heights
-~ O(sqrt(num_sites)).  ``height_cap = None`` prepares the exact state.
+~ O(sqrt(num_sites)). ``height_cap = None`` prepares the exact state.
 
 Height-conditioned rotations
 ----------------------------
 The branch rotations depend only on the height, i.e. on the position of the
-leading 1 of x.  Two interchangeable implementations are used per site:
+leading 1 of x. Two interchangeable implementations are used per site:
 
 * a uniformly-controlled Ry multiplexed over the whole stack window, whose
   recursive decomposition prunes degenerate angles but costs up to ~2^window;
 * a linear-cost decoder: height == h  <=>  bit h of x is 1 AND every bit above
-  is 0.  The "no bits above" prefix flags are computed top-down with one
+  is 0. The "no bits above" prefix flags are computed top-down with one
   anti-controlled Toffoli per level into borrowed idle-tail qubits (guaranteed
   |0> while there is room below the stack), each height is tapped with a
   single 2- or 3-controlled Ry, and the flag chain is uncomputed.
 
 The builder picks the decoder once the stack window reaches
 ``linear_decoder_min_height`` (where 2^window dominates) and the tail has room
-for the borrowed flags; otherwise it uses the multiplexor.  Near the end of
+for the borrowed flags; otherwise it uses the multiplexor. Near the end of
 the chain the tail is consumed, but there the window is small anyway.
 
 The final site reads the leftover stack: before site num_sites - 1 the height
 is 0 or 1, so x occupies bits (1, 0) which sit physically on the site's own
-down flag and color qubits.  Height 1 with color col means x = (1, col),
+down flag and color qubits. Height 1 with color col means x = (1, col),
 already the encoding of a col-colored down step; height 0 means x = (0, 1),
 which one anti-controlled CNOT turns into the flat encoding (0, 0).
 
 Qubit budget: exactly 3 * num_sites data qubits, no ancillas.
 
-Requires: qiskit (tested with 2.4), numpy.
-"""
+Requires: qiskit (tested with 2.4), numpy."""
 
 import numpy as np
-from qiskit import QuantumCircuit, transpile
+from numpy import ndarray
+from qiskit import QuantumCircuit
 from qiskit.circuit.library import RYGate, XGate
-from qiskit.quantum_info import Statevector
 
 
-def build_completion_counts(num_sites, height_cap=None):
-    """counts[sites_left][h] = # of 2-colored Motzkin completions of length sites_left from height h
+def build_completion_counts(num_sites: int, height_cap: int | None = None) -> list[list[int]]:
+    """Builds counts[sites_left][h] for 2-colored Motzkin completions from height h
     that never exceed height_cap.
     :param num_sites: Number of spin-2 sites in the Motzkin chain.
     :param height_cap: Maximum bracket height kept, or None for the exact (uncapped) counts.
@@ -88,8 +86,8 @@ def build_completion_counts(num_sites, height_cap=None):
     return counts
 
 
-def fidelity_of_cap(num_sites, height_cap):
-    """Exact fidelity |<capped|full>|^2 = M_cap / M of the height-capped state against the full Motzkin state.
+def fidelity_of_cap(num_sites: int, height_cap: int | None) -> float:
+    """Computes the exact fidelity |<capped|full>|^2 = M_cap / M against the full Motzkin state.
     :param num_sites: Number of spin-2 sites in the Motzkin chain.
     :param height_cap: Maximum bracket height kept, or None for the exact state.
     :return: Analytic fidelity of the capped uniform superposition."""
@@ -98,8 +96,8 @@ def fidelity_of_cap(num_sites, height_cap):
     return build_completion_counts(num_sites, height_cap)[num_sites][0] / build_completion_counts(num_sites)[num_sites][0]
 
 
-def up_step_angle(counts, sites_left, h, height_cap):
-    """Ry angle encoding P(up | height h) on the up flag; 0 when an up step is impossible.
+def up_step_angle(counts: list[list[int]], sites_left: int, h: int, height_cap: int) -> float:
+    """Computes the Ry angle encoding P(up | height h) on the up flag, or 0 when an up step is impossible.
     :param counts: Completion-count table from build_completion_counts.
     :param sites_left: Remaining sites, including the current one.
     :param h: Current bracket height.
@@ -111,8 +109,8 @@ def up_step_angle(counts, sites_left, h, height_cap):
     return 2 * np.arcsin(np.sqrt(min(1.0, p_up)))
 
 
-def down_step_angle(counts, sites_left, h):
-    """Ry angle encoding P(down | not up, height h) on the down flag; 0 when a down step is impossible.
+def down_step_angle(counts: list[list[int]], sites_left: int, h: int) -> float:
+    """Computes the Ry angle encoding P(down | not up, height h), or 0 when a down step is impossible.
     :param counts: Completion-count table from build_completion_counts.
     :param sites_left: Remaining sites, including the current one.
     :param h: Current bracket height.
@@ -125,7 +123,7 @@ def down_step_angle(counts, sites_left, h):
     return 2 * np.arcsin(np.sqrt(min(1.0, counts[sites_left - 1][h - 1] / total)))
 
 
-def apply_uniformly_controlled_ry(qc, angles, controls, target, eps=1e-12):
+def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-12):
     """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
     Recursive halving decomposition that prunes branches with degenerate angle tables,
     so the CX cost adapts to the angle structure (at most 2^(k+1) - 2 for k controls).
@@ -152,7 +150,7 @@ def apply_uniformly_controlled_ry(qc, angles, controls, target, eps=1e-12):
     qc.cx(controls[-1], target)
 
 
-def apply_state_controlled_ry(qc, angle, controls, control_states, target, eps=1e-12):
+def apply_state_controlled_ry(qc: QuantumCircuit, angle: float, controls: list[int], control_states: list[int], target: int, eps: float = 1e-12):
     """Applies Ry(angle) to target when every control qubit matches its required state.
     :param qc: Circuit receiving the controlled rotation.
     :param angle: Rotation angle.
@@ -166,12 +164,13 @@ def apply_state_controlled_ry(qc, angle, controls, control_states, target, eps=1
     qc.append(RYGate(angle).control(len(controls), ctrl_state=control_state_value, annotated=True), controls + [target])
 
 
-def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_height=6, force_linear_decoder=False, eps=1e-12):
-    """State-prep circuit for the s=2 colored Motzkin state, num_sites sites, on
+def colored_motzkin_circuit(num_sites: int, height_cap: int | None = None, linear_decoder_min_height: int = 6, force_linear_decoder: bool = False,
+                            eps: float = 1e-12) -> QuantumCircuit:
+    """Builds a state-preparation circuit for the 2-colored Motzkin state on
     exactly 3 * num_sites data qubits with no ancillas.
 
     The open-bracket stack lives in a binary register in the idle data tail with
-    a sentinel bit marking the height (see module docstring).  Per site, the
+    a sentinel bit marking the height (see module docstring). Per site, the
     height-conditioned rotations use either a multiplexed Ry over the stack
     window or a linear-cost height decoder into borrowed idle-tail qubits,
     whichever is cheaper.
@@ -207,8 +206,8 @@ def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_heigh
 
         if use_linear_decoder:
             # (1a) prefix flags: no_bits_above[h] = 1 iff every stack bit above h is 0,
-            #      so (stack bit h, no_bits_above[h]) = (1, 1) identifies height h exactly;
-            #      computed top-down with one anti-controlled Toffoli per level, then uncomputed
+            # so (stack bit h, no_bits_above[h]) = (1, 1) identifies height h exactly;
+            # computed top-down with one anti-controlled Toffoli per level, then uncomputed
             no_bits_above = [stack_bit(current_max_h + 1 + j) for j in range(current_max_h + 1)]  # borrowed, |0>
             qc.x(no_bits_above[current_max_h])
             for h in range(current_max_h - 1, -1, -1):
@@ -222,14 +221,14 @@ def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_heigh
             qc.x(no_bits_above[current_max_h])
         else:
             # (1b) up-amplitude rotation on u_i, multiplexed over the stack window;
-            #      x = 0 never occurs, and the angle depends only on the leading-1 position
+            # x = 0 never occurs, and the angle depends only on the leading-1 position
             angles_up = np.zeros(2 ** (current_max_h + 1))
             for stack_value in range(1, 2 ** (current_max_h + 1)):
                 angles_up[stack_value] = up_step_angle(counts, sites_left, stack_value.bit_length() - 1, height_cap)
             apply_uniformly_controlled_ry(qc, angles_up, stack_window, u(i), eps)
 
             # (2b) down-vs-flat rotation on d_i, multiplexed over (x, u_i);
-            #      angle 0 whenever u_i = 1 (upper half of the table) or h = 0
+            # angle 0 whenever u_i = 1 (upper half of the table) or h = 0
             angles_down = np.zeros(2 ** (current_max_h + 2))
             for stack_value in range(1, 2 ** (current_max_h + 1)):
                 angles_down[stack_value] = down_step_angle(counts, sites_left, stack_value.bit_length() - 1)
@@ -238,13 +237,13 @@ def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_heigh
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))
 
-        # (4) push, controlled on u_i:  x <- 2x + c_i  (capped shift chain)
+        # (4) push, controlled on u_i: x <- 2x + c_i (capped shift chain)
         max_prepush_stack_top = min(i, num_sites - i - 2, height_cap - 1)  # highest occupied bit before the push
         for k in range(max_prepush_stack_top, -1, -1):  # controlled left shift (Fredkin chain)
             qc.cswap(u(i), stack_bit(k), stack_bit(k + 1))
         qc.ccx(u(i), c(i), stack_bit(0))  # bit 0 <- color
 
-        # (5) pop, controlled on d_i:  c_i <- x mod 2 ;  x <- x >> 1
+        # (5) pop, controlled on d_i: c_i <- x mod 2; x <- x >> 1
         if current_max_h >= 1:  # no down step at site 0
             qc.ccx(d(i), stack_bit(0), c(i))  # read the forced color
             qc.ccx(d(i), c(i), stack_bit(0))  # clear bit 0
@@ -252,77 +251,10 @@ def colored_motzkin_circuit(num_sites, height_cap=None, linear_decoder_min_heigh
                 qc.cswap(d(i), stack_bit(k), stack_bit(k + 1))
 
     # site num_sites - 1: height in {0, 1}; stack bits (1, 0) sit physically on the
-    # site's own (down flag, color) qubits.  Height 1 with color col is x = (1, col),
+    # site's own (down flag, color) qubits. Height 1 with color col is x = (1, col),
     # already the encoding of a col-colored down step; height 0 is x = (0, 1), which
     # must become the flat encoding (0, 0): flip the color bit iff the down flag is 0.
     qc.x(d(num_sites - 1))
     qc.cx(d(num_sites - 1), c(num_sites - 1))
     qc.x(d(num_sites - 1))
     return qc
-
-
-def target_indices(num_sites):
-    """Little-endian basis indices of all 2-colored Motzkin words of length num_sites
-    in the chosen encoding (qubit q contributes 2^q)."""
-    idxs = []
-    def rec(pos, stack, idx):
-        if pos == num_sites:
-            if not stack:
-                idxs.append(idx)
-            return
-        if len(stack) > num_sites - pos:
-            return
-        b = 3 * pos
-        rec(pos + 1, stack, idx)  # flat
-        for col in (0, 1):  # up_col
-            stack.append(col)
-            rec(pos + 1, stack, idx | (1 << b) | (col << (b + 2)))
-            stack.pop()
-        if stack:  # down
-            col = stack.pop()
-            rec(pos + 1, stack, idx | (1 << (b + 1)) | (col << (b + 2)))
-            stack.append(col)
-    rec(0, [], 0)
-    return idxs
-
-
-def run_case(num_sites: int, height_cap: int | None, verify: bool) -> dict:
-    """Prepares, transpiles, and optionally statevector-verifies a no-ancilla Motzkin circuit.
-    :param num_sites: Number of spin-2 sites in the Motzkin chain.
-    :param height_cap: Maximum bracket height kept, or None for the exact state.
-    :param verify: Whether to compare the statevector fidelity against the full Motzkin state.
-    :return: Dictionary containing circuit size, transpiled CX count and depth, and the analytic fidelity."""
-    qc = colored_motzkin_circuit(num_sites, height_cap)
-    tqc = transpile(qc, basis_gates=["cx", "rz", "sx", "x"], optimization_level=3)
-    info = {"num_sites": num_sites, "qubits": qc.num_qubits, "cx": tqc.count_ops().get("cx", 0),
-            "depth": tqc.depth(), "fidelity": fidelity_of_cap(num_sites, height_cap)}
-    label = "exact" if height_cap is None or height_cap >= num_sites // 2 else f"height_cap={height_cap}"
-    print(f"num_sites={num_sites} ({label}):  qubits = {info['qubits']},  CX after transpile = {info['cx']},  "
-          f"depth = {info['depth']},  analytic fidelity = {info['fidelity']:.6f}")
-    if verify:
-        num_words = build_completion_counts(num_sites)[num_sites][0]
-        idxs = np.array(target_indices(num_sites), dtype=np.int64)
-        assert len(idxs) == num_words
-        target_state = np.zeros(2 ** qc.num_qubits, dtype=np.float64)
-        target_state[idxs] = 1 / np.sqrt(num_words)
-        psi = Statevector(qc).data
-        fidelity = abs(np.conj(psi) @ target_state) ** 2
-        print(f"        statevector check: fidelity = {fidelity:.12f} (analytic {info['fidelity']:.12f})")
-    return info
-
-
-if __name__ == "__main__":
-    # --- exact statevector verification (cheap, only run for num_sites <= 6) ---------
-    print("== exact statevector verification ==")
-    for num_sites in (2, 3, 4, 5, 6):
-        run_case(num_sites, height_cap=None, verify=True)
-
-    # --- transpiled resource estimates only (NO statevector) for larger num_sites ----
-    print("\n== transpiled resource estimates (no statevector) ==")
-    for num_sites in (8, 10, 12, 14, 16, 18):
-        run_case(num_sites, height_cap=None, verify=False)
-
-    # --- height-capped approximation trade-off at a fixed chain length ---------------
-    print("\n== height-capped estimates at num_sites = 14 ==")
-    for height_cap in (6, 5, 4, 3, 2, 1):
-        run_case(14, height_cap, verify=False)
