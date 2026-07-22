@@ -11,6 +11,7 @@ Requires: qiskit (tested with 2.4), numpy."""
 import numpy as np
 from numpy import ndarray
 from qiskit import QuantumCircuit, transpile
+from qiskit.circuit.library import RCCXGate
 from qiskit.quantum_info import Statevector
 
 
@@ -199,13 +200,9 @@ def rp_ccx(qc: QuantumCircuit, control1: int, control2: int, target: int):
     :param control1: First control qubit.
     :param control2: Second control qubit.
     :param target: Target qubit."""
-    qc.ry(np.pi / 4, target)
-    qc.cx(control2, target)
-    qc.ry(np.pi / 4, target)
-    qc.cx(control1, target)
-    qc.ry(-np.pi / 4, target)
-    qc.cx(control2, target)
-    qc.ry(-np.pi / 4, target)
+    qc.s(target)
+    qc.append(RCCXGate(), [control1, control2, target])
+    qc.sdg(target)
 
 
 def rp_cswap(qc: QuantumCircuit, control: int, q1: int, q2: int):

@@ -197,13 +197,13 @@ def assert_multiplexed_rotation_blocks(test_case: TestCase, matrix: ndarray[comp
         test_case.assertLess(np.max(np.abs(block - expected)), 1e-9)
 
 
-def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndarray[int], ndarray[float]]:
-    """Simulates a circuit of {x, ry, cx, ccx, ch} gates exactly on its sparse support.
+def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndarray[int], ndarray[complex]]:
+    """Simulates the optimized preparation gates exactly on their sparse support.
     :param circuit: Circuit built from the supported real gates only.
     :param prune: Amplitude magnitude below which branches are dropped.
-    :return: Basis indices with nonzero amplitude and their real amplitudes."""
+    :return: Basis indices with nonzero amplitude and their amplitudes."""
     basis_indices = np.array([0], dtype=np.int64)
-    amplitudes = np.array([1], dtype=np.float64)
+    amplitudes = np.array([1], dtype=complex)
     for instruction in circuit.data:
         name = instruction.operation.name
         qubits = [circuit.find_bit(bit).index for bit in instruction.qubits]
@@ -216,6 +216,13 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
             mask_1, mask_2, target_mask = (1 << qubit for qubit in qubits)
             hit = ((basis_indices & mask_1) != 0) & ((basis_indices & mask_2) != 0)
             basis_indices = np.where(hit, basis_indices ^ target_mask, basis_indices)
+        elif name == "rccx":
+            mask_1, mask_2, target_mask = (1 << qubit for qubit in qubits)
+            control_1, control_2, target = ((basis_indices & mask) != 0 for mask in (mask_1, mask_2, target_mask))
+            amplitudes *= np.where(control_1 & control_2, np.where(target, -1j, 1j), np.where(control_1 & ~control_2 & target, -1, 1))
+            basis_indices = np.where(control_1 & control_2, basis_indices ^ target_mask, basis_indices)
+        elif name in ("s", "sdg"):
+            amplitudes *= np.where((basis_indices & (1 << qubits[0])) != 0, 1j if name == "s" else -1j, 1)
         elif name in ("ry", "ch"):
             target_mask = 1 << qubits[-1]
             if name == "ry":
@@ -231,8 +238,8 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
             base = active_indices & ~target_mask
             target_set = (active_indices & target_mask) != 0
             unique_base, positions = np.unique(base, return_inverse=True)
-            amplitude_0 = np.zeros(unique_base.size)
-            amplitude_1 = np.zeros(unique_base.size)
+            amplitude_0 = np.zeros(unique_base.size, dtype=complex)
+            amplitude_1 = np.zeros(unique_base.size, dtype=complex)
             amplitude_0[positions[~target_set]] = active_amplitudes[~target_set]
             amplitude_1[positions[target_set]] = active_amplitudes[target_set]
             basis_indices = np.concatenate([passive_indices, unique_base, unique_base | target_mask])
