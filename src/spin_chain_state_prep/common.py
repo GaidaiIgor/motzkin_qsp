@@ -260,10 +260,10 @@ def push_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_q
     :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy after the push.
     :param height_bits: Height-counter qubits in little-endian order, wide enough for the post-push height.
     :param borrowed_ancillas: Qubits known to be |0> on the support, available for the counter carry chain."""
+    controlled_height_step(+1, qc, control, height_bits, borrowed_ancillas)
     for k in range(len(stack_qubits) - 2, -1, -1):  # controlled shift away from the top
         rp_cswap(qc, control, stack_qubits[k], stack_qubits[k + 1])
     rp_ccx(qc, control, color_qubit, stack_qubits[0])  # top of stack <- color
-    controlled_height_step(+1, qc, control, height_bits, borrowed_ancillas)
 
 
 def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int], height_bits: list[int], borrowed_ancillas: list[int]):
@@ -276,10 +276,10 @@ def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qu
     :param stack_qubits: Stack qubits with stack_qubits[0] as the top; must cover the maximum stack occupancy before the pop.
     :param height_bits: Height-counter qubits in little-endian order, wide enough for the pre-pop height.
     :param borrowed_ancillas: Qubits known to be |0> on the support, available for the counter carry chain."""
+    controlled_height_step(-1, qc, control, height_bits, borrowed_ancillas)
     rp_cswap(qc, control, stack_qubits[0], color_qubit)  # move out the forced color
     for k in range(len(stack_qubits) - 1):  # controlled shift toward the top
         rp_cswap(qc, control, stack_qubits[k], stack_qubits[k + 1])
-    controlled_height_step(-1, qc, control, height_bits, borrowed_ancillas)
 
 
 def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits: int, num_words: int, target_index_list: list[int]) -> dict[str, int | float]:

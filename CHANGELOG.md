@@ -3,6 +3,7 @@
 ## v0.2.3
 
 - Added plots comparing transpiled Motzkin-circuit resource counts across optimization targets.
+- Reordered CX-optimized counter updates ahead of stack updates, enabling cross-site pipelining without changing the CX count.
 
 ## v0.2.2
 
