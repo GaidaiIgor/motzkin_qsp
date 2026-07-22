@@ -1,11 +1,10 @@
 """Shares circuit machinery and target enumeration for walk-state preparation.
 ================================================================================
 
-Functions used by both the colored Motzkin and colored Fredkin state-preparation
-circuits: Motzkin target-basis enumeration, Gray-code uniformly-controlled R_y synthesis with don't-care angle
-completion, relative-phase CCX / CSWAP gates, a borrowed-ancilla controlled
-height-counter step, controlled push / pop of a packed color stack, and a
-transpile-and-verify report helper.
+Functions used by the colored Motzkin and Fredkin state-preparation circuits:
+Motzkin completion counting and target-basis enumeration, two uniformly
+controlled R_y syntheses, relative-phase CCX / CSWAP gates, height-counter
+steps, packed color-stack updates, and transpile-and-verify reporting.
 
 Requires: qiskit (tested with 2.4), numpy."""
 
@@ -46,8 +45,53 @@ def motzkin_target_indices(num_sites: int) -> list[int]:
     return indices
 
 
-def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10,
-                                  care: ndarray[bool] | None = None):
+def build_motzkin_completion_counts(num_sites: int, height_cap: int = None) -> list[list[int]]:
+    """Builds counts[sites_left][height] for 2-colored Motzkin completions bounded by a maximum height.
+    :param num_sites: Number of spin-2 sites in the Motzkin chain.
+    :param height_cap: Maximum bracket height, or None to use the largest height reachable by a balanced word.
+    :return: Completion-count table indexed by remaining sites and current height."""
+    max_height = num_sites // 2 if height_cap is None else height_cap
+    counts = [[0] * (max_height + 2) for _ in range(num_sites + 1)]
+    counts[0][0] = 1
+    for sites_left in range(1, num_sites + 1):
+        for height in range(max_height + 1):
+            counts[sites_left][height] = counts[sites_left - 1][height]
+            if height < max_height:
+                counts[sites_left][height] += 2 * counts[sites_left - 1][height + 1]
+            if height:
+                counts[sites_left][height] += counts[sites_left - 1][height - 1]
+    return counts
+
+
+def motzkin_up_step_angle(counts: list[list[int]], sites_left: int, height: int, height_cap: int) -> float:
+    """Computes the Ry angle encoding the conditional probability of a colored Motzkin up step.
+    :param counts: Motzkin completion-count table.
+    :param sites_left: Remaining sites, including the current one.
+    :param height: Current bracket height.
+    :param height_cap: Maximum allowed bracket height.
+    :return: Rotation angle encoding the up-step probability, or zero when the step is impossible."""
+    if counts[sites_left][height] == 0 or height == height_cap:
+        return 0
+    probability = 2 * counts[sites_left - 1][height + 1] / counts[sites_left][height]
+    return 2 * np.arcsin(np.sqrt(min(1, probability)))
+
+
+def motzkin_down_step_angle(counts: list[list[int]], sites_left: int, height: int) -> float:
+    """Computes the Ry angle encoding a Motzkin down step conditioned on not taking an up step.
+    :param counts: Motzkin completion-count table.
+    :param sites_left: Remaining sites, including the current one.
+    :param height: Current bracket height.
+    :return: Rotation angle encoding the conditional down-step probability, or zero when impossible."""
+    if height == 0:
+        return 0
+    total = counts[sites_left - 1][height] + counts[sites_left - 1][height - 1]
+    if total == 0:
+        return 0
+    probability = counts[sites_left - 1][height - 1] / total
+    return 2 * np.arcsin(np.sqrt(min(1, probability)))
+
+
+def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10, care: ndarray[bool] = None):
     """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
     :param qc: Circuit receiving the multiplexed rotation.
     :param angles: Rotation angles indexed by control-register value.
@@ -121,6 +165,31 @@ def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
         width *= 2
     coefficients /= angles.size
     return coefficients
+
+
+def apply_recursive_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-12):
+    """Applies a recursively decomposed multiplexed Ry while pruning degenerate angle branches.
+    :param qc: Circuit receiving the multiplexed rotation.
+    :param angles: Rotation angles indexed by control-register value.
+    :param controls: Control qubits with controls[0] as the least-significant bit.
+    :param target: Target qubit receiving each Ry rotation.
+    :param eps: Absolute threshold below which rotations and angle differences are pruned."""
+    angles = np.asarray(angles, dtype=float)
+    if angles.size == 0 or np.max(np.abs(angles)) < eps:
+        return
+    if not controls:
+        qc.ry(angles[0], target)
+        return
+    half = angles.size // 2
+    mean = (angles[:half] + angles[half:]) / 2
+    delta = (angles[:half] - angles[half:]) / 2
+    if np.max(np.abs(delta)) < eps:
+        apply_recursive_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
+        return
+    apply_recursive_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
+    qc.cx(controls[-1], target)
+    apply_recursive_uniformly_controlled_ry(qc, delta, controls[:-1], target, eps)
+    qc.cx(controls[-1], target)
 
 
 def rp_ccx(qc: QuantumCircuit, control1: int, control2: int, target: int):
@@ -216,8 +285,7 @@ def pop_color_stack(qc: QuantumCircuit, control: int, color_qubit: int, stack_qu
     controlled_height_step(-1, qc, control, height_bits, borrowed_ancillas)
 
 
-def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits: int, num_words: int,
-                            target_index_list: list[int] | None) -> dict[str, int | float]:
+def prepare_walk_state_info(qc: QuantumCircuit, num_sites: int, num_data_qubits: int, num_words: int, target_index_list: list[int]) -> dict[str, int | float]:
     """Transpiles a walk-state preparation circuit and optionally verifies its statevector against the target superposition.
     :param qc: State-preparation circuit with the data qubits at indices below num_data_qubits and ancillas above.
     :param num_sites: Number of chain sites, recorded in the report.

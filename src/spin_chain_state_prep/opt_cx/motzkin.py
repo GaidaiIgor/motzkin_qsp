@@ -34,19 +34,8 @@ Requires: qiskit (tested with 2.4), numpy."""
 import numpy as np
 from qiskit import QuantumCircuit
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, pop_color_stack, push_color_stack
-
-
-def build_completion_counts(num_sites: int) -> list[list[int]]:
-    """Builds counts[sites_left][h] for 2-colored Motzkin completions from height h.
-    :param num_sites: Number of spin-2 sites in the Motzkin chain.
-    :return: Completion-count table indexed by remaining sites and current height."""
-    counts = [[0] * (num_sites + 2) for _ in range(num_sites + 1)]
-    counts[0][0] = 1
-    for sites_left in range(1, num_sites + 1):
-        for h in range(num_sites + 1):
-            counts[sites_left][h] = counts[sites_left - 1][h] + 2 * counts[sites_left - 1][h + 1] + (counts[sites_left - 1][h - 1] if h > 0 else 0)
-    return counts
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, build_motzkin_completion_counts, motzkin_down_step_angle, \
+    motzkin_up_step_angle, pop_color_stack, push_color_stack
 
 
 def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
@@ -67,7 +56,7 @@ def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
         return list(range(3 * (i + 1), num_state_qubits - stack_span))
 
     assert num_sites >= 1
-    counts = build_completion_counts(num_sites)
+    counts = build_motzkin_completion_counts(num_sites)
     max_h = num_sites // 2
     num_height_qubits = max(1, max_h.bit_length())  # ceil(log2(max_h+1)) counter bits
     num_state_qubits = 3 * num_sites
@@ -92,8 +81,7 @@ def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
         care_up = np.zeros(2 ** len(active_height_bits), dtype=bool)
         care_up[:current_max_h + 1] = True
         for h in range(current_max_h + 1):
-            p = 2 * counts[sites_left - 1][h + 1] / counts[sites_left][h]  # P(up | height h)
-            angles_up[h] = 2 * np.arcsin(np.sqrt(min(1, p)))
+            angles_up[h] = motzkin_up_step_angle(counts, sites_left, h, max_h)
         apply_uniformly_controlled_ry(qc, angles_up, active_height_bits, u(i), care=care_up)
 
         # (2) down-vs-flat rotation on d_i, multiplexed over active height bits
@@ -103,9 +91,7 @@ def colored_motzkin_circuit_ancilla(num_sites: int) -> QuantumCircuit:
         care_down[:current_max_h + 1] = True
         care_down[2 ** len(active_height_bits):2 ** len(active_height_bits) + current_max_h + 1] = True
         for h in range(current_max_h + 1):
-            if h >= 1:
-                p = counts[sites_left - 1][h - 1] / (counts[sites_left - 1][h] + counts[sites_left - 1][h - 1])  # P(down | not up)
-                angles_down[h] = 2 * np.arcsin(np.sqrt(min(1, p)))
+            angles_down[h] = motzkin_down_step_angle(counts, sites_left, h)
         apply_uniformly_controlled_ry(qc, angles_down, active_height_bits + [u(i)], d(i), care=care_down)
 
         # (3) fresh uniform color for an up step

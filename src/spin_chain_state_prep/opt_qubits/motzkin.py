@@ -65,89 +65,18 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import RYGate, XGate
 
-
-def build_completion_counts(num_sites: int, height_cap: int | None = None) -> list[list[int]]:
-    """Builds counts[sites_left][h] for 2-colored Motzkin completions from height h
-    that never exceed height_cap.
-    :param num_sites: Number of spin-2 sites in the Motzkin chain.
-    :param height_cap: Maximum bracket height kept, or None for the exact (uncapped) counts.
-    :return: Completion-count table indexed by [sites_left][height]."""
-    max_height = num_sites // 2 if height_cap is None else height_cap
-    counts = [[0] * (max_height + 2) for _ in range(num_sites + 1)]
-    counts[0][0] = 1
-    for sites_left in range(1, num_sites + 1):
-        for h in range(max_height + 1):
-            total = counts[sites_left - 1][h]
-            if h + 1 <= max_height:
-                total += 2 * counts[sites_left - 1][h + 1]
-            if h >= 1:
-                total += counts[sites_left - 1][h - 1]
-            counts[sites_left][h] = total
-    return counts
+from spin_chain_state_prep.common import apply_recursive_uniformly_controlled_ry, build_motzkin_completion_counts, motzkin_down_step_angle, \
+    motzkin_up_step_angle
 
 
-def fidelity_of_cap(num_sites: int, height_cap: int | None) -> float:
+def fidelity_of_cap(num_sites: int, height_cap: int) -> float:
     """Computes the exact fidelity |<capped|full>|^2 = M_cap / M against the full Motzkin state.
     :param num_sites: Number of spin-2 sites in the Motzkin chain.
     :param height_cap: Maximum bracket height kept, or None for the exact state.
     :return: Analytic fidelity of the capped uniform superposition."""
     if height_cap is None or height_cap >= num_sites // 2:
-        return 1.0
-    return build_completion_counts(num_sites, height_cap)[num_sites][0] / build_completion_counts(num_sites)[num_sites][0]
-
-
-def up_step_angle(counts: list[list[int]], sites_left: int, h: int, height_cap: int) -> float:
-    """Computes the Ry angle encoding P(up | height h) on the up flag, or 0 when an up step is impossible.
-    :param counts: Completion-count table from build_completion_counts.
-    :param sites_left: Remaining sites, including the current one.
-    :param h: Current bracket height.
-    :param height_cap: Maximum allowed bracket height.
-    :return: Rotation angle 2 * arcsin(sqrt(P(up | h)))."""
-    if counts[sites_left][h] == 0:
-        return 0.0
-    p_up = 2 * counts[sites_left - 1][h + 1] / counts[sites_left][h] if h + 1 <= height_cap else 0.0
-    return 2 * np.arcsin(np.sqrt(min(1.0, p_up)))
-
-
-def down_step_angle(counts: list[list[int]], sites_left: int, h: int) -> float:
-    """Computes the Ry angle encoding P(down | not up, height h), or 0 when a down step is impossible.
-    :param counts: Completion-count table from build_completion_counts.
-    :param sites_left: Remaining sites, including the current one.
-    :param h: Current bracket height.
-    :return: Rotation angle 2 * arcsin(sqrt(P(down | not up, h)))."""
-    if h < 1:
-        return 0.0
-    total = counts[sites_left - 1][h] + counts[sites_left - 1][h - 1]
-    if total == 0:
-        return 0.0
-    return 2 * np.arcsin(np.sqrt(min(1.0, counts[sites_left - 1][h - 1] / total)))
-
-
-def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-12):
-    """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
-    Recursive halving decomposition that prunes branches with degenerate angle tables,
-    so the CX cost adapts to the angle structure (at most 2^(k+1) - 2 for k controls).
-    :param qc: Circuit receiving the multiplexed rotation.
-    :param angles: Rotation angles indexed by control-register value.
-    :param controls: Control qubits with controls[0] as the least-significant bit.
-    :param target: Target qubit receiving each Ry rotation.
-    :param eps: Absolute threshold below which rotations and angle differences are pruned."""
-    angles = np.asarray(angles, dtype=float)
-    if angles.size == 0 or np.max(np.abs(angles)) < eps:
-        return
-    if len(controls) == 0:
-        qc.ry(float(angles[0]), target)
-        return
-    half = angles.size // 2
-    mean = (angles[:half] + angles[half:]) / 2  # part independent of the most-significant control
-    delta = (angles[:half] - angles[half:]) / 2  # part that flips sign with the most-significant control
-    if np.max(np.abs(delta)) < eps:
-        apply_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
-        return
-    apply_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
-    apply_uniformly_controlled_ry(qc, delta, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
+        return 1
+    return build_motzkin_completion_counts(num_sites, height_cap)[num_sites][0] / build_motzkin_completion_counts(num_sites)[num_sites][0]
 
 
 def apply_state_controlled_ry(qc: QuantumCircuit, angle: float, controls: list[int], control_states: list[int], target: int, eps: float = 1e-12):
@@ -164,7 +93,7 @@ def apply_state_controlled_ry(qc: QuantumCircuit, angle: float, controls: list[i
     qc.append(RYGate(angle).control(len(controls), ctrl_state=control_state_value, annotated=True), controls + [target])
 
 
-def colored_motzkin_circuit(num_sites: int, height_cap: int | None = None, linear_decoder_min_height: int = 6, force_linear_decoder: bool = False,
+def colored_motzkin_circuit(num_sites: int, height_cap: int = None, linear_decoder_min_height: int = 6, force_linear_decoder: bool = False,
                             eps: float = 1e-12) -> QuantumCircuit:
     """Builds a state-preparation circuit for the 2-colored Motzkin state on
     exactly 3 * num_sites data qubits with no ancillas.
@@ -183,7 +112,7 @@ def colored_motzkin_circuit(num_sites: int, height_cap: int | None = None, linea
     assert num_sites >= 1
     height_cap = num_sites // 2 if height_cap is None else height_cap
     assert height_cap >= 0
-    counts = build_completion_counts(num_sites, height_cap)
+    counts = build_motzkin_completion_counts(num_sites, height_cap)
     num_state_qubits = 3 * num_sites
     qc = QuantumCircuit(num_state_qubits, name=f"motzkin_s2_no_anc_num_sites{num_sites}_cap{height_cap}")
 
@@ -213,9 +142,9 @@ def colored_motzkin_circuit(num_sites: int, height_cap: int | None = None, linea
             for h in range(current_max_h - 1, -1, -1):
                 qc.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[h + 1], stack_window[h + 1], no_bits_above[h]])
             for h in range(current_max_h + 1):  # up-amplitude rotation, one tap per height
-                apply_state_controlled_ry(qc, up_step_angle(counts, sites_left, h, height_cap), [stack_window[h], no_bits_above[h]], [1, 1], u(i), eps)
+                apply_state_controlled_ry(qc, motzkin_up_step_angle(counts, sites_left, h, height_cap), [stack_window[h], no_bits_above[h]], [1, 1], u(i), eps)
             for h in range(1, current_max_h + 1):  # down-vs-flat rotation on the u_i = 0 branch
-                apply_state_controlled_ry(qc, down_step_angle(counts, sites_left, h), [stack_window[h], no_bits_above[h], u(i)], [1, 1, 0], d(i), eps)
+                apply_state_controlled_ry(qc, motzkin_down_step_angle(counts, sites_left, h), [stack_window[h], no_bits_above[h], u(i)], [1, 1, 0], d(i), eps)
             for h in range(current_max_h):  # uncompute the flag chain
                 qc.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[h + 1], stack_window[h + 1], no_bits_above[h]])
             qc.x(no_bits_above[current_max_h])
@@ -224,15 +153,15 @@ def colored_motzkin_circuit(num_sites: int, height_cap: int | None = None, linea
             # x = 0 never occurs, and the angle depends only on the leading-1 position
             angles_up = np.zeros(2 ** (current_max_h + 1))
             for stack_value in range(1, 2 ** (current_max_h + 1)):
-                angles_up[stack_value] = up_step_angle(counts, sites_left, stack_value.bit_length() - 1, height_cap)
-            apply_uniformly_controlled_ry(qc, angles_up, stack_window, u(i), eps)
+                angles_up[stack_value] = motzkin_up_step_angle(counts, sites_left, stack_value.bit_length() - 1, height_cap)
+            apply_recursive_uniformly_controlled_ry(qc, angles_up, stack_window, u(i), eps)
 
             # (2b) down-vs-flat rotation on d_i, multiplexed over (x, u_i);
             # angle 0 whenever u_i = 1 (upper half of the table) or h = 0
             angles_down = np.zeros(2 ** (current_max_h + 2))
             for stack_value in range(1, 2 ** (current_max_h + 1)):
-                angles_down[stack_value] = down_step_angle(counts, sites_left, stack_value.bit_length() - 1)
-            apply_uniformly_controlled_ry(qc, angles_down, stack_window + [u(i)], d(i), eps)
+                angles_down[stack_value] = motzkin_down_step_angle(counts, sites_left, stack_value.bit_length() - 1)
+            apply_recursive_uniformly_controlled_ry(qc, angles_down, stack_window + [u(i)], d(i), eps)
 
         # (3) fresh uniform color for an up step
         qc.ch(u(i), c(i))

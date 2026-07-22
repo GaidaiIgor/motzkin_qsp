@@ -9,8 +9,9 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_height_step, motzkin_target_indices, rp_ccx, rp_cswap
-from spin_chain_state_prep.opt_cx.motzkin import build_completion_counts, colored_motzkin_circuit_ancilla
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, build_motzkin_completion_counts, controlled_height_step, \
+    motzkin_target_indices, rp_ccx, rp_cswap
+from spin_chain_state_prep.opt_cx.motzkin import colored_motzkin_circuit_ancilla
 from spin_chain_state_prep.opt_depth.motzkin import apply_controlled_increment, apply_mcx_with_borrowed_ancillas
 
 
@@ -126,7 +127,7 @@ class TestExactPreparationBeyondDenseRange(TestCase):
                 basis_indices, amplitudes = basis_indices[order], amplitudes[order]
                 expected_indices = np.array(sorted(motzkin_target_indices(num_sites)), dtype=np.int64)
                 self.assertTrue(np.array_equal(basis_indices, expected_indices))
-                num_words = build_completion_counts(num_sites)[num_sites][0]
+                num_words = build_motzkin_completion_counts(num_sites)[num_sites][0]
                 self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(num_words))), 1e-10)
 
 

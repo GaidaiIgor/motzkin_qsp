@@ -85,46 +85,11 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.circuit.library import RCCXGate
 
+from spin_chain_state_prep.common import apply_recursive_uniformly_controlled_ry, build_motzkin_completion_counts, motzkin_down_step_angle, \
+    motzkin_up_step_angle
+
 RCCX = RCCXGate()  # Margolus relative-phase Toffoli, 3 CX
 RCCX_INVERSE = RCCXGate().inverse()
-
-
-def build_completion_counts(num_sites: int) -> list[list[int]]:
-    """Builds counts[sites_left][h] for 2-colored Motzkin completions from height h.
-    :param num_sites: Number of spin-2 sites in the Motzkin chain.
-    :return: Completion-count table indexed by remaining sites and current height."""
-    counts = [[0] * (num_sites + 2) for _ in range(num_sites + 1)]
-    counts[0][0] = 1
-    for sites_left in range(1, num_sites + 1):
-        for h in range(num_sites + 1):
-            counts[sites_left][h] = counts[sites_left - 1][h] + 2 * counts[sites_left - 1][h + 1] + (counts[sites_left - 1][h - 1] if h > 0 else 0)
-    return counts
-
-
-def apply_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-12):
-    """Applies Ry(angles[j]) to target when controls encode j in little-endian order.
-    Recursive halving decomposition that prunes branches with degenerate angle tables.
-    :param qc: Circuit receiving the multiplexed rotation.
-    :param angles: Rotation angles indexed by control-register value.
-    :param controls: Control qubits with controls[0] as the least-significant bit.
-    :param target: Target qubit receiving each Ry rotation.
-    :param eps: Absolute threshold below which rotations and angle differences are pruned."""
-    angles = np.asarray(angles, dtype=float)
-    if angles.size == 0 or np.max(np.abs(angles)) < eps:
-        return
-    if len(controls) == 0:
-        qc.ry(float(angles[0]), target)
-        return
-    half = angles.size // 2
-    mean = (angles[:half] + angles[half:]) / 2
-    delta = (angles[:half] - angles[half:]) / 2
-    if np.max(np.abs(delta)) < eps:
-        apply_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
-        return
-    apply_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
-    apply_uniformly_controlled_ry(qc, delta, controls[:-1], target, eps)
-    qc.cx(controls[-1], target)
 
 
 def prefix_multiplexor_cx_cost(num_valid_angles: int) -> int:
@@ -140,8 +105,7 @@ def prefix_multiplexor_cx_cost(num_valid_angles: int) -> int:
     return min(1 << num_controls, half + 2 + prefix_multiplexor_cx_cost(num_valid_angles - half))
 
 
-def apply_prefix_uniformly_controlled_ry(qc: QuantumCircuit | None, angles: ndarray[float], controls: list[int], target: int,
-                                         eps: float = 1e-12) -> ndarray[float]:
+def apply_prefix_uniformly_controlled_ry(qc: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-12) -> ndarray[float]:
     """Applies a multiplexed Ry with a don't-care promise: the control register never
     holds a value >= len(angles) in the state this is applied to. Slots beyond the
     given prefix are free parameters, which the synthesis exploits to beat the generic
@@ -179,7 +143,7 @@ def apply_prefix_uniformly_controlled_ry(qc: QuantumCircuit | None, angles: ndar
         padded = np.zeros(full_size)
         padded[:prefix_size] = angles
         if qc is not None:
-            apply_uniformly_controlled_ry(qc, padded, controls, target, eps)
+            apply_recursive_uniformly_controlled_ry(qc, padded, controls, target, eps)
         return padded
     # split: UCRy(mean) . CX . UCRy(delta) . CX with delta itself a fresh don't-care
     # problem; the mean multiplexor absorbs whatever angles the delta synthesis chose
@@ -187,7 +151,7 @@ def apply_prefix_uniformly_controlled_ry(qc: QuantumCircuit | None, angles: ndar
     effective_delta = apply_prefix_uniformly_controlled_ry(None, delta_prefix, controls[:-1], target, eps)
     mean = low - effective_delta
     if qc is not None:
-        apply_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
+        apply_recursive_uniformly_controlled_ry(qc, mean, controls[:-1], target, eps)
         qc.cx(controls[-1], target)
         apply_prefix_uniformly_controlled_ry(qc, delta_prefix, controls[:-1], target, eps)
         qc.cx(controls[-1], target)
@@ -269,7 +233,7 @@ def colored_motzkin_circuit(num_sites: int) -> QuantumCircuit:
     :param num_sites: Number of spin-2 sites in the Motzkin chain.
     :return: Quantum circuit preparing the 2-colored Motzkin state."""
     assert num_sites >= 1
-    counts = build_completion_counts(num_sites)
+    counts = build_motzkin_completion_counts(num_sites)
     max_h = num_sites // 2
     num_height_qubits = max(1, max_h.bit_length())  # ceil(log2(max_h+1)) counter bits
     num_state_qubits = 3 * num_sites
@@ -288,25 +252,18 @@ def colored_motzkin_circuit(num_sites: int) -> QuantumCircuit:
 
         # (1) up-amplitude rotation on u_i, multiplexed over active counter bits;
         # counter values above current_max_h are unreachable -> don't-care synthesis
-        angles_up = [0.0] * (current_max_h + 1)
+        angles_up = [0] * (current_max_h + 1)
         for h in range(current_max_h + 1):
-            if counts[sites_left][h] == 0:
-                continue
-            p = 2 * counts[sites_left - 1][h + 1] / counts[sites_left][h]  # P(up | height h)
-            angles_up[h] = 2 * np.arcsin(np.sqrt(min(1.0, p)))
+            angles_up[h] = motzkin_up_step_angle(counts, sites_left, h, max_h)
         apply_prefix_uniformly_controlled_ry(qc, angles_up, active_height_bits, u(i))
 
         # (2) down-vs-flat rotation on d_i as a half-angle sandwich that fires only on
         # the u_i = 0 branch; the two inner multiplexors are identical calls, so both
         # enjoy the don't-care synthesis and their don't-care tails cancel
         if current_max_h >= 1:
-            half_angles_down = [0.0] * (current_max_h + 1)
+            half_angles_down = [0] * (current_max_h + 1)
             for h in range(1, current_max_h + 1):
-                total = counts[sites_left - 1][h] + counts[sites_left - 1][h - 1]
-                if total == 0:
-                    continue
-                p = counts[sites_left - 1][h - 1] / total  # P(down | not up)
-                half_angles_down[h] = np.arcsin(np.sqrt(min(1.0, p)))  # half angle
+                half_angles_down[h] = motzkin_down_step_angle(counts, sites_left, h) / 2
             apply_prefix_uniformly_controlled_ry(qc, half_angles_down, active_height_bits, d(i))
             qc.cx(u(i), d(i))
             apply_prefix_uniformly_controlled_ry(qc, half_angles_down, active_height_bits, d(i))
