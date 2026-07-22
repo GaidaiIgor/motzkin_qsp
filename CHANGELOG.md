@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.3
+
+- Added plots comparing transpiled Motzkin-circuit resource counts across optimization targets.
+
 ## v0.2.2
 
 - Archived the reference constructions, spin-to-qubit encodings, their tests, and their analysis notebooks on the `archive` branch, then removed them from the main package.

@@ -11,7 +11,9 @@ Requires Python 3.10 or newer.
 pip install -e .
 ```
 
-For the notebooks, install the plotting extra: ``pip install -e .[notebooks]``
+For the notebook-only dependencies, install the optional extra: ``pip install -e .[notebooks]``
+
+For the plotting utility, install its optional dependencies: ``pip install -e .[plots]``
 
 ## Layout
 
@@ -20,6 +22,9 @@ For the notebooks, install the plotting extra: ``pip install -e .[notebooks]``
 ├── examples/
 │   ├── prepare_fredkin_state.py        # resource report for the exact Fredkin circuits
 │   └── prepare_motzkin_state.py        # resource report for the exact Motzkin circuits
+├── plots/
+│   ├── plots.py                        # plots transpiled Motzkin circuit resources
+│   └── out/                            # generated plot images
 ├── src/
 │   └── spin_chain_state_prep/
 │       ├── common.py                   # machinery shared by the circuit builders
