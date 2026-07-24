@@ -7,7 +7,6 @@ import matplotlib
 
 matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
-from matplotlib.ticker import MaxNLocator
 
 from spin_chain_state_prep.preparation import ColoredMotzkinPrep, WalkStatePrep, get_motzkin_circuit
 
@@ -28,10 +27,9 @@ def plot_stat(opt_target: str | Iterable[str], stat: str):
             values.append(WalkStatePrep.prepare_walk_state_info(circuit, site_count, 3 * site_count, num_words, None)[stat])
         axes.plot(num_sites, values, marker="o", label=f"{target}-optimized")
 
-    axes.set_title(f"{stat_labels[stat]} vs Number of Sites", fontsize=20)
     axes.set_xlabel("Number of Sites", fontsize=20)
     axes.set_ylabel(stat_labels[stat], fontsize=20)
-    axes.xaxis.set_major_locator(MaxNLocator(integer=True))
+    axes.set_xticks(range(5, max(num_sites) + 1, 5))
     axes.tick_params(labelsize=20)
     axes.grid(alpha=0.3)
     axes.legend(fontsize=20)

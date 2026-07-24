@@ -3,6 +3,12 @@
 Quantum state preparation for the ground states of Motzkin and Fredkin spin chains:
 sequential circuit builders optimized for CX count, circuit depth, or qubit count.
 
+The Motzkin and Fredkin spin chains are one-dimensional models whose ground states are
+uniform superpositions over balanced-parenthesis (Motzkin/Dyck-like) walks. They are of
+interest because their local, translation-invariant Hamiltonians produce ground-state
+entanglement that grows polynomially with system size, an unusual violation of the typical
+area law that makes them valuable exactly-solvable test cases.
+
 ## Installation
 
 Requires Python 3.10 or newer.
