@@ -9,23 +9,21 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, build_motzkin_completion_counts, controlled_height_step, \
-    motzkin_target_indices, rp_ccx, rp_cswap, update_height
-from spin_chain_state_prep.opt_cx.motzkin import colored_motzkin_circuit_ancilla
-from spin_chain_state_prep.opt_depth.motzkin import apply_controlled_increment
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_counter_step, rp_ccx, rp_cswap
+from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, MotzkinDepthPrep, get_motzkin_circuit
 
 
 class TestRelativePhaseGates(TestCase):
     """Checks that relative-phase gates deviate from their exact versions only on the advertised inputs."""
 
-    def test_rp_ccx_matches_toffoli_up_to_single_phase(self: TestRelativePhaseGates):
+    def test_rp_ccx_matches_toffoli_up_to_single_phase(self):
         """Verifies the relative-phase CCX equals CCX except a -1 phase on |control1, control2, target> = |1, 0, 1>."""
         circuit = QuantumCircuit(3)
         rp_ccx(circuit, 0, 1, 2)
         deviations = permutation_phase_deviations(self, Operator(circuit).data, toffoli_permutation())
         self.assertEqual(deviations, {0b101: -1})
 
-    def test_rp_cswap_matches_fredkin_up_to_single_phase(self: TestRelativePhaseGates):
+    def test_rp_cswap_matches_fredkin_up_to_single_phase(self):
         """Verifies the relative-phase Fredkin equals CSWAP except a -1 phase on |control, q1, q2> = |1, 1, 1>."""
         circuit = QuantumCircuit(3)
         rp_cswap(circuit, 0, 1, 2)
@@ -36,7 +34,7 @@ class TestRelativePhaseGates(TestCase):
 class TestMultiplexedRotation(TestCase):
     """Checks the Gray-code uniformly-controlled Ry synthesis."""
 
-    def test_matches_block_diagonal_rotations_on_cared_values(self: TestMultiplexedRotation):
+    def test_matches_block_diagonal_rotations_on_cared_values(self):
         """Verifies each cared control value receives exactly its Ry angle, with and without free unreachable values."""
         generator = np.random.default_rng(7)
         for control_count in range(6):
@@ -49,7 +47,7 @@ class TestMultiplexedRotation(TestCase):
                     apply_uniformly_controlled_ry(circuit, angles, list(range(control_count)), control_count, care=care)
                     assert_multiplexed_rotation_blocks(self, Operator(circuit).data, angles, care, control_count)
 
-    def test_gray_code_cost_bound(self: TestMultiplexedRotation):
+    def test_gray_code_cost_bound(self):
         """Verifies the CX count never exceeds the optimal dense bound of 2^k."""
         generator = np.random.default_rng(11)
         for control_count in range(1, 6):
@@ -60,17 +58,18 @@ class TestMultiplexedRotation(TestCase):
             self.assertLessEqual(cx_count, 2 ** control_count)
 
 
-class TestControlledHeightStep(TestCase):
+class TestControlledCounterStep(TestCase):
     """Checks the carry-chain controlled height increment and decrement."""
 
-    def test_controlled_height_step_with_clean_ancillas(self: TestControlledHeightStep):
+    def test_controlled_counter_step_with_clean_ancillas(self):
         """Verifies controlled +/-1 mod 2^w on every height value, with ancillas returned to zero."""
         for num_height_qubits in range(1, 6):
             for direction in (-1, 1):
                 with self.subTest(num_height_qubits=num_height_qubits, direction=direction):
                     ancilla_count = max(0, num_height_qubits - 1)
                     circuit = QuantumCircuit(1 + num_height_qubits + ancilla_count)
-                    controlled_height_step(circuit, 0, list(range(1, 1 + num_height_qubits)), list(range(1 + num_height_qubits, circuit.num_qubits)), direction)
+                    controlled_counter_step(circuit, 0, list(range(1, 1 + num_height_qubits)),
+                                            list(range(1 + num_height_qubits, circuit.num_qubits)), direction)
                     matrix = Operator(circuit).data
                     for control_value in (0, 1):
                         for height_value in range(2 ** num_height_qubits):
@@ -79,8 +78,9 @@ class TestControlledHeightStep(TestCase):
                             expected_index = control_value | (expected_height << 1)
                             self.assertAlmostEqual(abs(matrix[expected_index, input_index] - 1), 0, places=9)
 
-    def test_bidirectional_height_update_is_phase_clean(self: TestControlledHeightStep):
+    def test_bidirectional_height_update_is_phase_clean(self):
         """Verifies the shared up/down height update on every reachable control and counter value."""
+        preparation = MotzkinCXPrep()
         for register_width in range(1, 6):
             num_qubits = 2 * register_width + 1
             register_bits = list(range(2, register_width + 2))
@@ -90,13 +90,13 @@ class TestControlledHeightStep(TestCase):
                     with self.subTest(register_width=register_width, up_control=up_control, down_control=down_control, register_value=register_value):
                         bits = [up_control, down_control] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
                         circuit = basis_circuit(num_qubits, bits)
-                        update_height(circuit, 0, 1, register_bits, register_bits, ancillas)
+                        preparation.update_binary_height(circuit, 0, 1, register_bits, register_bits, ancillas)
                         expected_value = (register_value + change) % 2 ** register_width
                         expected_bits = [up_control, down_control] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
                         expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
                         self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
 
-    def test_depth_increment_is_phase_clean(self: TestControlledHeightStep):
+    def test_depth_increment_is_phase_clean(self):
         """Verifies the depth-specific increment implementation on every control and counter value."""
         for register_width in range(2, 6):
             num_qubits = 2 * register_width
@@ -105,7 +105,8 @@ class TestControlledHeightStep(TestCase):
                     with self.subTest(register_width=register_width, control_value=control_value, register_value=register_value):
                         bits = [control_value] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
                         circuit = basis_circuit(num_qubits, bits)
-                        apply_controlled_increment(circuit, 0, list(range(1, register_width + 1)), list(range(register_width + 1, num_qubits)))
+                        MotzkinDepthPrep().apply_controlled_increment(circuit, 0, list(range(1, register_width + 1)),
+                                                                     list(range(register_width + 1, num_qubits)))
                         expected_value = (register_value + control_value) % 2 ** register_width
                         expected_bits = [control_value] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
                         expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
@@ -115,18 +116,30 @@ class TestControlledHeightStep(TestCase):
 class TestExactPreparationBeyondDenseRange(TestCase):
     """Checks the full circuit on chain lengths too wide for dense statevector simulation."""
 
-    def test_exact_uniform_support_up_to_ten_sites(self: TestExactPreparationBeyondDenseRange):
+    def test_exact_uniform_support_up_to_ten_sites(self):
         """Verifies exact support and uniform positive amplitudes via sparse simulation for num_sites = 7..10."""
         for num_sites in range(7, 11):
             with self.subTest(num_sites=num_sites):
-                circuit = colored_motzkin_circuit_ancilla(num_sites)
+                circuit = get_motzkin_circuit(num_sites, "cx")
                 basis_indices, amplitudes = sparse_simulate(circuit)
                 order = np.argsort(basis_indices)
                 basis_indices, amplitudes = basis_indices[order], amplitudes[order]
-                expected_indices = np.array(sorted(motzkin_target_indices(num_sites)), dtype=np.int64)
+                expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=np.int64)
                 self.assertTrue(np.array_equal(basis_indices, expected_indices))
-                num_words = build_motzkin_completion_counts(num_sites)[num_sites][0]
+                num_words = ColoredMotzkinPrep.build_completion_counts(num_sites)[num_sites][0]
                 self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(num_words))), 1e-10)
+
+    def test_natural_linear_decoder_prepares_exact_state(self):
+        """Verifies the naturally selected linear decoder has exact support and uniform positive amplitudes."""
+        num_sites = 12
+        circuit = get_motzkin_circuit(num_sites, "qubits")
+        self.assertIn("ccx_o1", circuit.count_ops())
+        basis_indices, amplitudes = sparse_simulate(circuit)
+        order = np.argsort(basis_indices)
+        basis_indices, amplitudes = basis_indices[order], amplitudes[order]
+        expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=np.int64)
+        self.assertTrue(np.array_equal(basis_indices, expected_indices))
+        self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(expected_indices.size))), 1e-10)
 
 
 def basis_circuit(num_qubits: int, bits: list[int]) -> QuantumCircuit:
@@ -210,10 +223,17 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
         elif name == "cx":
             control_mask, target_mask = 1 << qubits[0], 1 << qubits[1]
             basis_indices = np.where((basis_indices & control_mask) != 0, basis_indices ^ target_mask, basis_indices)
-        elif name == "ccx":
-            mask_1, mask_2, target_mask = (1 << qubit for qubit in qubits)
-            hit = ((basis_indices & mask_1) != 0) & ((basis_indices & mask_2) != 0)
+        elif name == "ccx" or name.startswith("ccx_o"):
+            control_masks = [1 << qubit for qubit in qubits[:-1]]
+            target_mask = 1 << qubits[-1]
+            hit = np.ones(basis_indices.size, dtype=bool)
+            for index, mask in enumerate(control_masks):
+                hit &= ((basis_indices & mask) != 0) == (instruction.operation.ctrl_state >> index & 1)
             basis_indices = np.where(hit, basis_indices ^ target_mask, basis_indices)
+        elif name == "cswap":
+            control_mask, qubit_1_mask, qubit_2_mask = (1 << qubit for qubit in qubits)
+            hit = ((basis_indices & control_mask) != 0) & (((basis_indices & qubit_1_mask) != 0) != ((basis_indices & qubit_2_mask) != 0))
+            basis_indices = np.where(hit, basis_indices ^ qubit_1_mask ^ qubit_2_mask, basis_indices)
         elif name == "rccx":
             mask_1, mask_2, target_mask = (1 << qubit for qubit in qubits)
             control_1, control_2, target = ((basis_indices & mask) != 0 for mask in (mask_1, mask_2, target_mask))

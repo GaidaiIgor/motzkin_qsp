@@ -1,7 +1,6 @@
 """Reports transpiled resources for exact 2-colored Fredkin state circuits."""
 
-from spin_chain_state_prep.common import prepare_walk_state_info
-from spin_chain_state_prep.opt_cx.fredkin import build_completion_counts, colored_fredkin_circuit_ancilla, target_indices
+from spin_chain_state_prep.preparation import ColoredFredkinPrep, WalkStatePrep, get_fredkin_circuit
 
 
 def main():
@@ -10,13 +9,13 @@ def main():
     verify = False
 
     for chain_length in chain_lengths:
-        circuit = colored_fredkin_circuit_ancilla(chain_length)
-        num_words = build_completion_counts(chain_length)[chain_length][0]
-        resource_info = prepare_walk_state_info(circuit, chain_length, 2 * chain_length, num_words,
-                                                target_indices(chain_length) if verify else None)
-        report = f"N={chain_length}: CX={resource_info['cx']}, depth={resource_info['depth']}"
+        circuit = get_fredkin_circuit(chain_length)
+        num_words = ColoredFredkinPrep.build_completion_counts(chain_length)[chain_length][0]
+        resource_info = WalkStatePrep.prepare_walk_state_info(circuit, chain_length, 2 * chain_length, num_words,
+                                                              ColoredFredkinPrep.target_indices(chain_length) if verify else None)
+        report = "N={}: CX={}, depth={}".format(chain_length, resource_info["cx"], resource_info["depth"])
         if verify:
-            report += f", fidelity={resource_info['fidelity']:.10f}"
+            report += ", fidelity={:.10f}".format(resource_info["fidelity"])
         print(report)
 
 

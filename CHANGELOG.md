@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.0
+
+- Reduced code duplication between separate optimization modules by unifying them into a single template class hierarchy
+- Improved depth of depth-optimized version
+
 ## v0.2.3
 
 - Added plots comparing transpiled Motzkin-circuit resource counts across optimization targets.
