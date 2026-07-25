@@ -6,8 +6,67 @@ from qiskit import QuantumCircuit
 from qiskit.circuit.library import RCCXGate
 
 
-def apply_uniformly_controlled_ry(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10,
-                                  care: ndarray[bool] = None):
+def apply_uniformly_controlled_ry_prefix(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int,
+                                         eps: float = 1e-10) -> ndarray[float]:
+    """Applies a multiplexed Ry whose unreachable suffix is free for depth-aware synthesis.
+    :param circuit: Circuit receiving the multiplexed rotation, or None to only compute the effective angles.
+    :param angles: Rotation angles for the reachable control-register prefix.
+    :param controls: Control qubits with the least-significant bit first.
+    :param target: Target qubit receiving each Ry rotation.
+    :param eps: Absolute threshold below which rotations and differences are pruned.
+    :return: Effective full angle vector implemented by the synthesis."""
+    num_controls = len(controls)
+    full_size = 1 << num_controls
+    angles = np.asarray(angles, dtype=float)
+    prefix_size = angles.size
+    if prefix_size == 0 or np.max(np.abs(angles)) < eps:
+        return np.zeros(full_size)
+    if num_controls == 0:
+        if circuit is not None:
+            circuit.ry(angles[0], target)
+        return np.array([angles[0]])
+    half = 1 << (num_controls - 1)
+    if prefix_size <= half:
+        effective = apply_uniformly_controlled_ry_prefix(circuit, angles, controls[:-1], target, eps)
+        return np.concatenate([effective, effective])
+    low, high = angles[:half].copy(), angles[half:]
+    delta_prefix = (low[:prefix_size - half] - high) / 2
+    if delta_prefix.size == 0 or np.max(np.abs(delta_prefix)) < eps:
+        effective = apply_uniformly_controlled_ry_prefix(circuit, low, controls[:-1], target, eps)
+        return np.concatenate([effective, effective])
+    if full_size <= half + 2 + prefix_multiplexor_cx_cost(prefix_size - half):
+        padded = np.zeros(full_size)
+        padded[:prefix_size] = angles
+        if circuit is not None:
+            apply_uniformly_controlled_ry_full(circuit, padded, controls, target, eps)
+        return padded
+    # Predict the delta sub-synthesis's effective angles with a circuit-free pass so the mean correction can be
+    # emitted before the CX sandwich; that order transpiles to lower depth than emitting the delta first.
+    effective_delta = apply_uniformly_controlled_ry_prefix(None, delta_prefix, controls[:-1], target, eps)
+    mean = low - effective_delta
+    if circuit is not None:
+        apply_uniformly_controlled_ry_full(circuit, mean, controls[:-1], target, eps)
+        circuit.cx(controls[-1], target)
+        apply_uniformly_controlled_ry_prefix(circuit, delta_prefix, controls[:-1], target, eps)
+        circuit.cx(controls[-1], target)
+    return np.concatenate([mean + effective_delta, mean - effective_delta])
+
+
+def prefix_multiplexor_cx_cost(num_valid_angles: int) -> int:
+    """Predicts the CX cost of prefix-aware multiplexor synthesis.
+    :param num_valid_angles: Number of reachable control-register values.
+    :return: Predicted CX count of the do-not-care synthesis."""
+    if num_valid_angles <= 1:
+        return 0
+    num_controls = (num_valid_angles - 1).bit_length()
+    if num_valid_angles == 1 << num_controls:
+        return 1 << num_controls
+    half = 1 << (num_controls - 1)
+    return min(1 << num_controls, half + 2 + prefix_multiplexor_cx_cost(num_valid_angles - half))
+
+
+def apply_uniformly_controlled_ry_full(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10,
+                                       care: ndarray[bool] = None):
     """Applies Ry(angles[j]) to a target controlled by a little-endian register.
     :param circuit: Circuit receiving the multiplexed rotation.
     :param angles: Rotation angles indexed by control-register value.
@@ -84,63 +143,6 @@ def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
     return coefficients
 
 
-def apply_prefix_uniformly_controlled_ry(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int,
-                                         eps: float = 1e-10) -> ndarray[float]:
-    """Applies a multiplexed Ry whose unreachable suffix is free for depth-aware synthesis.
-    :param circuit: Circuit receiving the multiplexed rotation, or None for a dry run.
-    :param angles: Rotation angles for the reachable control-register prefix.
-    :param controls: Control qubits with the least-significant bit first.
-    :param target: Target qubit receiving each Ry rotation.
-    :param eps: Absolute threshold below which rotations and differences are pruned.
-    :return: Effective full angle vector implemented by the synthesis."""
-    num_controls = len(controls)
-    full_size = 1 << num_controls
-    angles = np.asarray(angles, dtype=float)
-    prefix_size = angles.size
-    if prefix_size == 0 or np.max(np.abs(angles)) < eps:
-        return np.zeros(full_size)
-    if num_controls == 0:
-        if circuit is not None:
-            circuit.ry(angles[0], target)
-        return np.array([angles[0]])
-    half = 1 << (num_controls - 1)
-    if prefix_size <= half:
-        effective = apply_prefix_uniformly_controlled_ry(circuit, angles, controls[:-1], target, eps)
-        return np.concatenate([effective, effective])
-    low, high = angles[:half].copy(), angles[half:]
-    delta_prefix = (low[:prefix_size - half] - high) / 2
-    if delta_prefix.size == 0 or np.max(np.abs(delta_prefix)) < eps:
-        effective = apply_prefix_uniformly_controlled_ry(circuit, low, controls[:-1], target, eps)
-        return np.concatenate([effective, effective])
-    if full_size <= half + 2 + prefix_multiplexor_cx_cost(prefix_size - half):
-        padded = np.zeros(full_size)
-        padded[:prefix_size] = angles
-        if circuit is not None:
-            apply_uniformly_controlled_ry(circuit, padded, controls, target, eps)
-        return padded
-    effective_delta = apply_prefix_uniformly_controlled_ry(None, delta_prefix, controls[:-1], target, eps)
-    mean = low - effective_delta
-    if circuit is not None:
-        apply_uniformly_controlled_ry(circuit, mean, controls[:-1], target, eps)
-        circuit.cx(controls[-1], target)
-        apply_prefix_uniformly_controlled_ry(circuit, delta_prefix, controls[:-1], target, eps)
-        circuit.cx(controls[-1], target)
-    return np.concatenate([mean + effective_delta, mean - effective_delta])
-
-
-def prefix_multiplexor_cx_cost(num_valid_angles: int) -> int:
-    """Predicts the CX cost of prefix-aware multiplexor synthesis.
-    :param num_valid_angles: Number of reachable control-register values.
-    :return: Predicted CX count of the do-not-care synthesis."""
-    if num_valid_angles <= 1:
-        return 0
-    num_controls = (num_valid_angles - 1).bit_length()
-    if num_valid_angles == 1 << num_controls:
-        return 1 << num_controls
-    half = 1 << (num_controls - 1)
-    return min(1 << num_controls, half + 2 + prefix_multiplexor_cx_cost(num_valid_angles - half))
-
-
 def rp_cswap(circuit: QuantumCircuit, control: int, qubit1: int, qubit2: int):
     """Applies a five-CX relative-phase controlled swap.
     :param circuit: Circuit receiving the gate sequence.
@@ -150,6 +152,39 @@ def rp_cswap(circuit: QuantumCircuit, control: int, qubit1: int, qubit2: int):
     circuit.cx(qubit2, qubit1)
     rp_ccx(circuit, control, qubit1, qubit2)
     circuit.cx(qubit2, qubit1)
+
+
+def clean_carry_controlled_increment(circuit: QuantumCircuit, control: int, register_qubits: list[int], ancillas: list[int], direction: int = 1):
+    """Applies a depth-optimized controlled +/-1 through a clean relative-phase carry chain.
+    :param circuit: Circuit receiving the counter update.
+    :param control: Qubit enabling the update.
+    :param register_qubits: Counter qubits in little-endian order.
+    :param ancillas: Clean temporary qubits used for the carry chain.
+    :param direction: Step direction, +1 for increment and -1 for decrement."""
+    assert direction in (-1, 1), "direction must be +1 or -1"
+    if not register_qubits:
+        return
+    if len(register_qubits) == 1:
+        circuit.cx(control, register_qubits[0])
+        return
+    if len(ancillas) < len(register_qubits) - 1:
+        # The carry chain needs one clean ancilla per carry; without them fall back to the ancilla-frugal step.
+        controlled_counter_step(circuit, control, register_qubits, ancillas, direction)
+        return
+    carries = ancillas[:len(register_qubits) - 1]
+    qubits = [control, *register_qubits, *carries]
+    indices = {qubit: index for index, qubit in enumerate(qubits)}
+    subcircuit = QuantumCircuit(len(qubits))
+    rccx, rccx_inverse = RCCXGate(), RCCXGate().inverse()
+    subcircuit.append(rccx, [indices[control], indices[register_qubits[0]], indices[carries[0]]])
+    for index in range(1, len(register_qubits) - 1):
+        subcircuit.append(rccx, [indices[carries[index - 1]], indices[register_qubits[index]], indices[carries[index]]])
+    for index in range(len(register_qubits) - 1, 0, -1):
+        subcircuit.cx(indices[carries[index - 1]], indices[register_qubits[index]])
+        parent = indices[carries[index - 2]] if index >= 2 else indices[control]
+        subcircuit.append(rccx_inverse, [parent, indices[register_qubits[index - 1]], indices[carries[index - 1]]])
+    subcircuit.cx(indices[control], indices[register_qubits[0]])
+    circuit.compose(subcircuit.inverse() if direction == -1 else subcircuit, qubits=qubits, inplace=True)
 
 
 def controlled_counter_step(circuit: QuantumCircuit, control: int, register_qubits: list[int], ancillas: list[int], direction: int = 1):

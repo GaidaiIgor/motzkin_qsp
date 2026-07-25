@@ -12,9 +12,7 @@ def report_resources(optimization_target: str, chain_lengths: Iterable[int], ver
     :param verify: Whether to compare each transpiled circuit statevector with the exact target state."""
     for chain_length in chain_lengths:
         circuit = get_motzkin_circuit(chain_length, optimization_target)
-        num_words = ColoredMotzkinPrep.build_completion_counts(chain_length)[chain_length][0]
-        resource_info = WalkStatePrep.prepare_walk_state_info(circuit, chain_length, 3 * chain_length, num_words,
-                                                              ColoredMotzkinPrep.target_indices(chain_length) if verify else None)
+        resource_info = WalkStatePrep.prepare_walk_state_info(circuit, ColoredMotzkinPrep.target_indices(chain_length) if verify else None)
         report = "N={}: CX={}, depth={}".format(chain_length, resource_info["cx"], resource_info["depth"])
         if verify:
             report += ", fidelity={:.10f}".format(resource_info["fidelity"])

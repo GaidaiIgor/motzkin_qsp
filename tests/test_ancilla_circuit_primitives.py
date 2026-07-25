@@ -9,7 +9,7 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry, controlled_counter_step, rp_ccx, rp_cswap
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, controlled_counter_step, rp_ccx, rp_cswap
 from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, MotzkinDepthPrep, get_motzkin_circuit
 
 
@@ -44,7 +44,7 @@ class TestMultiplexedRotation(TestCase):
                     care = generator.uniform(size=2 ** control_count) < 0.6 if use_dont_cares else np.ones(2 ** control_count, dtype=bool)
                     care[0] = True
                     circuit = QuantumCircuit(control_count + 1)
-                    apply_uniformly_controlled_ry(circuit, angles, list(range(control_count)), control_count, care=care)
+                    apply_uniformly_controlled_ry_full(circuit, angles, list(range(control_count)), control_count, care=care)
                     assert_multiplexed_rotation_blocks(self, Operator(circuit).data, angles, care, control_count)
 
     def test_gray_code_cost_bound(self):
@@ -53,7 +53,7 @@ class TestMultiplexedRotation(TestCase):
         for control_count in range(1, 6):
             angles = generator.uniform(-np.pi, np.pi, 2 ** control_count)
             circuit = QuantumCircuit(control_count + 1)
-            apply_uniformly_controlled_ry(circuit, angles, list(range(control_count)), control_count)
+            apply_uniformly_controlled_ry_full(circuit, angles, list(range(control_count)), control_count)
             cx_count = sum(1 for instruction in circuit.data if instruction.operation.name == "cx")
             self.assertLessEqual(cx_count, 2 ** control_count)
 
@@ -124,7 +124,7 @@ class TestExactPreparationBeyondDenseRange(TestCase):
                 basis_indices, amplitudes = sparse_simulate(circuit)
                 order = np.argsort(basis_indices)
                 basis_indices, amplitudes = basis_indices[order], amplitudes[order]
-                expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=np.int64)
+                expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=int)
                 self.assertTrue(np.array_equal(basis_indices, expected_indices))
                 num_words = ColoredMotzkinPrep.build_completion_counts(num_sites)[num_sites][0]
                 self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(num_words))), 1e-10)
@@ -137,7 +137,7 @@ class TestExactPreparationBeyondDenseRange(TestCase):
         basis_indices, amplitudes = sparse_simulate(circuit)
         order = np.argsort(basis_indices)
         basis_indices, amplitudes = basis_indices[order], amplitudes[order]
-        expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=np.int64)
+        expected_indices = np.array(sorted(ColoredMotzkinPrep.target_indices(num_sites)), dtype=int)
         self.assertTrue(np.array_equal(basis_indices, expected_indices))
         self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(expected_indices.size))), 1e-10)
 
@@ -213,7 +213,7 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
     :param circuit: Circuit built from the supported real gates only.
     :param prune: Amplitude magnitude below which branches are dropped.
     :return: Basis indices with nonzero amplitude and their amplitudes."""
-    basis_indices = np.array([0], dtype=np.int64)
+    basis_indices = np.array([0], dtype=int)
     amplitudes = np.array([1], dtype=complex)
     for instruction in circuit.data:
         name = instruction.operation.name
@@ -230,6 +230,10 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
             for index, mask in enumerate(control_masks):
                 hit &= ((basis_indices & mask) != 0) == (instruction.operation.ctrl_state >> index & 1)
             basis_indices = np.where(hit, basis_indices ^ target_mask, basis_indices)
+        elif name == "swap":
+            qubit_1_mask, qubit_2_mask = 1 << qubits[0], 1 << qubits[1]
+            hit = ((basis_indices & qubit_1_mask) != 0) != ((basis_indices & qubit_2_mask) != 0)
+            basis_indices = np.where(hit, basis_indices ^ qubit_1_mask ^ qubit_2_mask, basis_indices)
         elif name == "cswap":
             control_mask, qubit_1_mask, qubit_2_mask = (1 << qubit for qubit in qubits)
             hit = ((basis_indices & control_mask) != 0) & (((basis_indices & qubit_1_mask) != 0) != ((basis_indices & qubit_2_mask) != 0))

@@ -124,10 +124,7 @@ class TestSequentialExactPreparation(TestCase):
         """Verifies the shared resource-info path runs statevector validation."""
         chain_length = 3
         circuit = get_motzkin_circuit(chain_length, "cx")
-        num_words = ColoredMotzkinPrep.build_completion_counts(chain_length)[chain_length][0]
-        resource_info = WalkStatePrep.prepare_walk_state_info(circuit, chain_length, 3 * chain_length, num_words,
-                                                              ColoredMotzkinPrep.target_indices(chain_length))
-        self.assertEqual(resource_info["num_sites"], chain_length)
+        resource_info = WalkStatePrep.prepare_walk_state_info(circuit, ColoredMotzkinPrep.target_indices(chain_length))
         self.assertEqual(resource_info["qubits"], 3 * chain_length + 1)
         self.assertGreater(resource_info["cx"], 0)
         self.assertGreater(resource_info["depth"], 0)

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.0
+
+- Added qubit-, CX-, and depth-optimized targets for exact 2-colored Fredkin state preparation, mirroring the Motzkin targets on 2N data qubits.
+- `get_fredkin_circuit` now takes an `optimization_target` argument.
+
 ## v0.3.0
 
 - Reduced code duplication between separate optimization modules by unifying them into a single template class hierarchy
