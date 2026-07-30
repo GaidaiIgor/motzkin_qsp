@@ -24,8 +24,8 @@ from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.library import XGate
 from qiskit.quantum_info import Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, clean_carry_controlled_increment, \
-    controlled_counter_step, rp_ccx, rp_cswap
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, controlled_counter_step, rp_ccx, \
+    rp_cswap
 
 __all__ = ["get_fredkin_circuit", "get_motzkin_circuit"]
 
@@ -243,7 +243,7 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
 
 
 class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
-    """Shares the binary height-counter implementation used by ancillary preparations."""
+    """Shares the binary height-counter and branch-rotation implementations used by ancillary preparations."""
 
     def prepare(self, num_sites: int) -> QuantumCircuit:
         """Builds an exact circuit through the common binary-height preparation flow.
@@ -269,15 +269,22 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
         down_angles = np.array([self.down_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
         self.apply_height_rotations(circuit, site, active_height_qubits, up_angles, down_angles)
 
-    @abstractmethod
-    def apply_height_rotations(self, circuit: QuantumCircuit, site: int, active_height_qubits: list[int],
-                               up_angles: ndarray[float], down_angles: ndarray[float]):
-        """Synthesizes branch rotations controlled by a binary height register.
+    def apply_height_rotations(self, circuit: QuantumCircuit, site: int, active_height_qubits: list[int], up_angles: ndarray[float],
+                               down_angles: ndarray[float]):
+        """Synthesizes branch rotations controlled by a binary height register, conditioning the down step on a half-angle CX sandwich.
         :param circuit: Circuit receiving the rotations.
         :param site: Index of the site being prepared.
         :param active_height_qubits: Counter qubits that can be active before the site.
         :param up_angles: Up-step angles indexed by each reachable height.
         :param down_angles: Conditional down-step angles indexed by each reachable height."""
+        apply_uniformly_controlled_ry_prefix(circuit, up_angles, active_height_qubits, 3 * site)
+        if down_angles.size <= 1:
+            return
+        half_down_angles = down_angles / 2
+        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, active_height_qubits, 3 * site + 1)
+        circuit.cx(3 * site, 3 * site + 1)
+        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, active_height_qubits, 3 * site + 1)
+        circuit.cx(3 * site, 3 * site + 1)
 
     def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
         """Updates the binary height counter and target-specific color stack.
@@ -313,24 +320,16 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
         :param active_height_qubits: Counter qubits active before the current step.
         :param borrowed_ancillas: Clean temporary qubits available for carry computation."""
         if not active_height_qubits:
-            self.apply_controlled_increment(circuit, up_control, outgoing_height_qubits, borrowed_ancillas)
+            controlled_counter_step(circuit, up_control, outgoing_height_qubits, borrowed_ancillas)
             return
         updated_height_qubits = outgoing_height_qubits if len(outgoing_height_qubits) >= len(active_height_qubits) else active_height_qubits
         for qubit in updated_height_qubits:
             circuit.cx(down_control, qubit)
         circuit.cx(up_control, down_control)
-        self.apply_controlled_increment(circuit, down_control, updated_height_qubits, borrowed_ancillas)
+        controlled_counter_step(circuit, down_control, updated_height_qubits, borrowed_ancillas)
         circuit.cx(up_control, down_control)
         for qubit in updated_height_qubits:
             circuit.cx(down_control, qubit)
-
-    @abstractmethod
-    def apply_controlled_increment(self, circuit: QuantumCircuit, control: int, register_qubits: list[int], borrowed_ancillas: list[int]):
-        """Applies a target-specific controlled increment.
-        :param circuit: Circuit receiving the controlled increment.
-        :param control: Qubit enabling the increment.
-        :param register_qubits: Register qubits in little-endian order.
-        :param borrowed_ancillas: Clean temporary qubits available for carry computation."""
 
     def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
         """Writes the final forced down step and returns the height counter to zero.
@@ -443,36 +442,6 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
 class MotzkinCXPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing CX count."""
 
-    def apply_height_rotations(self, circuit: QuantumCircuit, site: int, active_height_qubits: list[int], up_angles: ndarray[float],
-                               down_angles: ndarray[float]):
-        """Applies do-not-care-aware Gray-code branch multiplexors.
-        :param circuit: Circuit receiving the rotations.
-        :param site: Index of the site being prepared.
-        :param active_height_qubits: Counter qubits that can be active before the site.
-        :param up_angles: Up-step angles indexed by each reachable height.
-        :param down_angles: Conditional down-step angles indexed by each reachable height."""
-        table_size = 2 ** len(active_height_qubits)
-        padded_up_angles = np.zeros(table_size)
-        padded_up_angles[:up_angles.size] = up_angles
-        care_up = np.zeros(table_size, dtype=bool)
-        care_up[:up_angles.size] = True
-        apply_uniformly_controlled_ry_full(circuit, padded_up_angles, active_height_qubits, 3 * site, care=care_up)
-
-        padded_down_angles = np.zeros(2 * table_size)
-        padded_down_angles[:down_angles.size] = down_angles
-        care_down = np.zeros(2 * table_size, dtype=bool)
-        care_down[:down_angles.size] = True
-        care_down[table_size:table_size + down_angles.size] = True
-        apply_uniformly_controlled_ry_full(circuit, padded_down_angles, active_height_qubits + [3 * site], 3 * site + 1, care=care_down)
-
-    def apply_controlled_increment(self, circuit: QuantumCircuit, control: int, register_qubits: list[int], borrowed_ancillas: list[int]):
-        """Applies the CX-optimized controlled increment.
-        :param circuit: Circuit receiving the controlled increment.
-        :param control: Qubit enabling the increment.
-        :param register_qubits: Register qubits in little-endian order.
-        :param borrowed_ancillas: Clean temporary qubits available for carry computation."""
-        controlled_counter_step(circuit, control, register_qubits, borrowed_ancillas)
-
     def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
         """Pushes or pops one color with CX-efficient relative-phase gates.
         :param circuit: Circuit receiving the stack update.
@@ -490,31 +459,6 @@ class MotzkinCXPrep(MotzkinAncillaPrep):
 
 class MotzkinDepthPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing circuit depth."""
-
-    def apply_height_rotations(self, circuit: QuantumCircuit, site: int, active_height_qubits: list[int], up_angles: ndarray[float],
-                               down_angles: ndarray[float]):
-        """Applies prefix-aware branch multiplexors with a parallel-friendly down sandwich.
-        :param circuit: Circuit receiving the rotations.
-        :param site: Index of the site being prepared.
-        :param active_height_qubits: Counter qubits that can be active before the site.
-        :param up_angles: Up-step angles indexed by each reachable height.
-        :param down_angles: Conditional down-step angles indexed by each reachable height."""
-        apply_uniformly_controlled_ry_prefix(circuit, up_angles, active_height_qubits, 3 * site)
-        if down_angles.size <= 1:
-            return
-        half_down_angles = down_angles / 2
-        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, active_height_qubits, 3 * site + 1)
-        circuit.cx(3 * site, 3 * site + 1)
-        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, active_height_qubits, 3 * site + 1)
-        circuit.cx(3 * site, 3 * site + 1)
-
-    def apply_controlled_increment(self, circuit: QuantumCircuit, control: int, register_qubits: list[int], borrowed_ancillas: list[int]):
-        """Applies a depth-optimized controlled increment with a clean carry chain.
-        :param circuit: Circuit receiving the controlled increment.
-        :param control: Qubit enabling the increment.
-        :param register_qubits: Register qubits in little-endian order.
-        :param borrowed_ancillas: Clean temporary qubits used for the carry chain."""
-        clean_carry_controlled_increment(circuit, control, register_qubits, borrowed_ancillas)
 
     def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
         """Applies merged reversal layers for both possible stack directions.
@@ -671,21 +615,11 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
         height_qubits = list(range(num_state_qubits, num_state_qubits + max(1, max_height.bit_length())))
         clean_tail = list(range(2 * (site + 1), num_state_qubits - min(max_height, site + 1, num_sites - site)))
         outgoing_height_qubits = height_qubits[:min(site + 1, num_sites - site - 1).bit_length()]
-        self.apply_controlled_increment(circuit, 2 * site, outgoing_height_qubits, clean_tail, 1)
+        controlled_counter_step(circuit, 2 * site, outgoing_height_qubits, clean_tail, 1)
         if current_max_height >= 1:
             circuit.x(2 * site)
-            self.apply_controlled_increment(circuit, 2 * site, height_qubits[:current_max_height.bit_length()], clean_tail, -1)
+            controlled_counter_step(circuit, 2 * site, height_qubits[:current_max_height.bit_length()], clean_tail, -1)
             circuit.x(2 * site)
-
-    def apply_controlled_increment(self, circuit: QuantumCircuit, control: int, register_qubits: list[int], borrowed_ancillas: list[int],
-                                   direction: int):
-        """Applies a clean-carry controlled increment or decrement of the height counter.
-        :param circuit: Circuit receiving the counter step.
-        :param control: Qubit enabling the step.
-        :param register_qubits: Register qubits in little-endian order.
-        :param borrowed_ancillas: Clean temporary qubits used for the carry chain.
-        :param direction: Step direction, +1 for increment and -1 for decrement."""
-        clean_carry_controlled_increment(circuit, control, register_qubits, borrowed_ancillas, direction)
 
     def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
         """Pushes one color on an up step and pops one on a down step through merged reversal layers.

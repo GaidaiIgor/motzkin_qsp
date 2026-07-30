@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 notebooks = ["matplotlib", "pylatexenc"]
 plots = ["matplotlib", "PyQt6"]
+tests = ["pytest"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

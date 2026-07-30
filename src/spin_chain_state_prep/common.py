@@ -65,18 +65,14 @@ def prefix_multiplexor_cx_cost(num_valid_angles: int) -> int:
     return min(1 << num_controls, half + 2 + prefix_multiplexor_cx_cost(num_valid_angles - half))
 
 
-def apply_uniformly_controlled_ry_full(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10,
-                                       care: ndarray[bool] = None):
+def apply_uniformly_controlled_ry_full(circuit: QuantumCircuit, angles: ndarray[float], controls: list[int], target: int, eps: float = 1e-10):
     """Applies Ry(angles[j]) to a target controlled by a little-endian register.
     :param circuit: Circuit receiving the multiplexed rotation.
     :param angles: Rotation angles indexed by control-register value.
     :param controls: Control qubits with controls[0] as the least-significant bit.
     :param target: Target qubit receiving each Ry rotation.
-    :param eps: Absolute threshold below which rotations and angle differences are pruned.
-    :param care: Optional mask marking reachable control values."""
+    :param eps: Absolute threshold below which rotations and angle differences are pruned."""
     assert angles.size == 2 ** len(controls)
-    if care is not None:
-        angles = fill_dont_cares(angles, care)
     if angles.size == 0 or np.max(np.abs(angles)) < eps:
         return
     if not controls:
@@ -106,27 +102,6 @@ def apply_uniformly_controlled_ry_full(circuit: QuantumCircuit, angles: ndarray[
         bit += 1
 
 
-def fill_dont_cares(angles: ndarray[float], care: ndarray[bool]) -> ndarray[float]:
-    """Completes unused angle entries so the multiplexor prunes maximally.
-    :param angles: Rotation angles indexed by control-register value.
-    :param care: Mask marking reachable control-register values.
-    :return: Angle table with unreachable entries selected for maximal pruning."""
-    if not care.any():
-        return np.zeros_like(angles)
-    if angles.size == 1:
-        return angles if care[0] else np.zeros(1)
-    half = angles.size // 2
-    low, high = angles[:half].copy(), angles[half:].copy()
-    care_low, care_high = care[:half], care[half:]
-    high[care_low & ~care_high] = low[care_low & ~care_high]
-    low[care_high & ~care_low] = high[care_high & ~care_low]
-    mean = (low + high) / 2
-    delta = (low - high) / 2
-    delta[~(care_low | care_high)] = 0
-    mean = fill_dont_cares(mean, care_low | care_high)
-    return np.concatenate([mean + delta, mean - delta])
-
-
 def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
     """Computes the normalized Walsh-Hadamard transform of an angle table.
     :param angles: Angle table indexed by control-register value.
@@ -152,39 +127,6 @@ def rp_cswap(circuit: QuantumCircuit, control: int, qubit1: int, qubit2: int):
     circuit.cx(qubit2, qubit1)
     rp_ccx(circuit, control, qubit1, qubit2)
     circuit.cx(qubit2, qubit1)
-
-
-def clean_carry_controlled_increment(circuit: QuantumCircuit, control: int, register_qubits: list[int], ancillas: list[int], direction: int = 1):
-    """Applies a depth-optimized controlled +/-1 through a clean relative-phase carry chain.
-    :param circuit: Circuit receiving the counter update.
-    :param control: Qubit enabling the update.
-    :param register_qubits: Counter qubits in little-endian order.
-    :param ancillas: Clean temporary qubits used for the carry chain.
-    :param direction: Step direction, +1 for increment and -1 for decrement."""
-    assert direction in (-1, 1), "direction must be +1 or -1"
-    if not register_qubits:
-        return
-    if len(register_qubits) == 1:
-        circuit.cx(control, register_qubits[0])
-        return
-    if len(ancillas) < len(register_qubits) - 1:
-        # The carry chain needs one clean ancilla per carry; without them fall back to the ancilla-frugal step.
-        controlled_counter_step(circuit, control, register_qubits, ancillas, direction)
-        return
-    carries = ancillas[:len(register_qubits) - 1]
-    qubits = [control, *register_qubits, *carries]
-    indices = {qubit: index for index, qubit in enumerate(qubits)}
-    subcircuit = QuantumCircuit(len(qubits))
-    rccx, rccx_inverse = RCCXGate(), RCCXGate().inverse()
-    subcircuit.append(rccx, [indices[control], indices[register_qubits[0]], indices[carries[0]]])
-    for index in range(1, len(register_qubits) - 1):
-        subcircuit.append(rccx, [indices[carries[index - 1]], indices[register_qubits[index]], indices[carries[index]]])
-    for index in range(len(register_qubits) - 1, 0, -1):
-        subcircuit.cx(indices[carries[index - 1]], indices[register_qubits[index]])
-        parent = indices[carries[index - 2]] if index >= 2 else indices[control]
-        subcircuit.append(rccx_inverse, [parent, indices[register_qubits[index - 1]], indices[carries[index - 1]]])
-    subcircuit.cx(indices[control], indices[register_qubits[0]])
-    circuit.compose(subcircuit.inverse() if direction == -1 else subcircuit, qubits=qubits, inplace=True)
 
 
 def controlled_counter_step(circuit: QuantumCircuit, control: int, register_qubits: list[int], ancillas: list[int], direction: int = 1):

@@ -9,8 +9,9 @@ from numpy import ndarray
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Operator, Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, controlled_counter_step, rp_ccx, rp_cswap
-from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, MotzkinDepthPrep, get_motzkin_circuit
+from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, controlled_counter_step, rp_ccx, \
+    rp_cswap
+from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, get_motzkin_circuit
 
 
 class TestRelativePhaseGates(TestCase):
@@ -32,20 +33,29 @@ class TestRelativePhaseGates(TestCase):
 
 
 class TestMultiplexedRotation(TestCase):
-    """Checks the Gray-code uniformly-controlled Ry synthesis."""
+    """Checks the Gray-code and prefix-aware uniformly-controlled Ry syntheses."""
 
-    def test_matches_block_diagonal_rotations_on_cared_values(self):
-        """Verifies each cared control value receives exactly its Ry angle, with and without free unreachable values."""
+    def test_matches_block_diagonal_rotations(self):
+        """Verifies each control value receives exactly its Ry angle."""
         generator = np.random.default_rng(7)
         for control_count in range(6):
-            for use_dont_cares in (False, True):
-                with self.subTest(control_count=control_count, use_dont_cares=use_dont_cares):
-                    angles = generator.uniform(-np.pi, np.pi, 2 ** control_count)
-                    care = generator.uniform(size=2 ** control_count) < 0.6 if use_dont_cares else np.ones(2 ** control_count, dtype=bool)
-                    care[0] = True
+            with self.subTest(control_count=control_count):
+                angles = generator.uniform(-np.pi, np.pi, 2 ** control_count)
+                circuit = QuantumCircuit(control_count + 1)
+                apply_uniformly_controlled_ry_full(circuit, angles, list(range(control_count)), control_count)
+                assert_multiplexed_rotation_blocks(self, Operator(circuit).data, angles, control_count)
+
+    def test_prefix_synthesis_realizes_reachable_angles(self):
+        """Verifies the prefix-aware synthesis implements its reported effective table and matches the requested reachable angles."""
+        generator = np.random.default_rng(13)
+        for control_count in range(6):
+            for prefix_size in range(1, 2 ** control_count + 1):
+                with self.subTest(control_count=control_count, prefix_size=prefix_size):
+                    angles = generator.uniform(-np.pi, np.pi, prefix_size)
                     circuit = QuantumCircuit(control_count + 1)
-                    apply_uniformly_controlled_ry_full(circuit, angles, list(range(control_count)), control_count, care=care)
-                    assert_multiplexed_rotation_blocks(self, Operator(circuit).data, angles, care, control_count)
+                    effective = apply_uniformly_controlled_ry_prefix(circuit, angles, list(range(control_count)), control_count)
+                    assert_multiplexed_rotation_blocks(self, Operator(circuit).data, effective, control_count)
+                    self.assertLess(np.max(np.abs(effective[:prefix_size] - angles)), 1e-9)
 
     def test_gray_code_cost_bound(self):
         """Verifies the CX count never exceeds the optimal dense bound of 2^k."""
@@ -93,22 +103,6 @@ class TestControlledCounterStep(TestCase):
                         preparation.update_binary_height(circuit, 0, 1, register_bits, register_bits, ancillas)
                         expected_value = (register_value + change) % 2 ** register_width
                         expected_bits = [up_control, down_control] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
-                        expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
-                        self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
-
-    def test_depth_increment_is_phase_clean(self):
-        """Verifies the depth-specific increment implementation on every control and counter value."""
-        for register_width in range(2, 6):
-            num_qubits = 2 * register_width
-            for control_value in (0, 1):
-                for register_value in range(2 ** register_width):
-                    with self.subTest(register_width=register_width, control_value=control_value, register_value=register_value):
-                        bits = [control_value] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
-                        circuit = basis_circuit(num_qubits, bits)
-                        MotzkinDepthPrep().apply_controlled_increment(circuit, 0, list(range(1, register_width + 1)),
-                                                                     list(range(register_width + 1, num_qubits)))
-                        expected_value = (register_value + control_value) % 2 ** register_width
-                        expected_bits = [control_value] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * (register_width - 1)
                         expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
                         self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
 
@@ -190,17 +184,14 @@ def permutation_phase_deviations(test_case: TestCase, matrix: ndarray[complex], 
     return deviations
 
 
-def assert_multiplexed_rotation_blocks(test_case: TestCase, matrix: ndarray[complex], angles: ndarray[float], care: ndarray[bool], control_count: int):
-    """Asserts a unitary acts as Ry(angles[j]) on the target for every cared control value |j>.
+def assert_multiplexed_rotation_blocks(test_case: TestCase, matrix: ndarray[complex], angles: ndarray[float], control_count: int):
+    """Asserts a unitary acts as Ry(angles[j]) on the target for every control value |j>.
     :param test_case: Test case that receives the assertions.
     :param matrix: Unitary on control_count + 1 qubits with the target as the top qubit.
     :param angles: Rotation angle per control value.
-    :param care: Mask of control values whose angle must be realized exactly.
     :param control_count: Number of control qubits."""
     target_bit = 1 << control_count
     for control_value in range(2 ** control_count):
-        if not care[control_value]:
-            continue
         low, high = control_value, control_value | target_bit
         block = np.array([[matrix[low, low], matrix[low, high]], [matrix[high, low], matrix[high, high]]])
         half_angle = angles[control_value] / 2

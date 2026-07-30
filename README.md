@@ -13,13 +13,9 @@ area law that makes them valuable exactly-solvable test cases.
 
 Requires Python 3.10 or newer.
 
-```
-pip install -e .
-```
+For circuit generation alone: ``pip install -e .``
 
-For the notebook-only dependencies, install the optional extra: ``pip install -e .[notebooks]``
-
-For the plotting utility, install its optional dependencies: ``pip install -e .[plots]``
+For the notebooks, plots, and tests as well: ``pip install -e ".[notebooks,plots,tests]"``
 
 ## Usage
 
@@ -112,5 +108,5 @@ curve rapidly outgrows the counter-based one:
 ## Tests
 
 ```
-python -m unittest discover
+pytest
 ```

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.1
+
+- Unified CX- and depth-optimized Motzkin branch rotations on the prefix multiplexor: asymptotically fewer CX and less depth; removed the don't-care path.
+- Unified the height incrementer on `controlled_counter_step` and removed the clean-carry variant, which differed only at counter width 2.
+
 ## v0.4.0
 
 - Added qubit-, CX-, and depth-optimized targets for exact 2-colored Fredkin state preparation, mirroring the Motzkin targets on 2N data qubits.
