@@ -124,12 +124,12 @@ class WalkStatePrep(ABC):
 class TwoColorPrep(WalkStatePrep, ABC):
     """Provides the two-color primitives shared by both walk families: the color-stack qubit layout and the up-step angle."""
 
-    def get_color_and_stack_qubits(self, qubits_per_site: int, num_sites: int, site: int) -> list[int]:
-        """Returns this site's color qubit followed by the color-stack qubits a push or a pop at this site can touch.
+    def get_stack_qubits(self, qubits_per_site: int, num_sites: int, site: int) -> list[int]:
+        """Returns the color-stack qubits that a push or a pop at this site can touch.
         :param qubits_per_site: Number of qubits encoding one site.
         :param num_sites: Number of sites in the walk.
         :param site: Index of the site being prepared.
-        :return: The color qubit followed by the stack qubits from the top down."""
+        :return: The stack qubits from the top down."""
         num_state_qubits = qubits_per_site * num_sites
         # Max height that can be achieved before the site that we are currently preparing.
         site_max_height = min(site, num_sites - site)
@@ -140,8 +140,7 @@ class TwoColorPrep(WalkStatePrep, ABC):
         # Push shifts stack up, so it needs another index, but only if height is still increasable. Pop needs just the regular range.
         # Neither dominates so taking max between them determines maximum stack index needed at this site.
         max_stack_index = max(site_max_increasable_height, site_max_height - 1)
-        stack_qubit_indices = [num_state_qubits - 1 - stack_index for stack_index in range(max_stack_index + 1)]
-        return [qubits_per_site * (site + 1) - 1] + stack_qubit_indices
+        return [num_state_qubits - 1 - stack_index for stack_index in range(max_stack_index + 1)]
 
     @staticmethod
     def up_step_angle(counts: list[list[int]], sites_left: int, height: int) -> float:
@@ -442,13 +441,11 @@ class MotzkinCXPrep(MotzkinAncillaPrep):
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
         :param site: Index of the site being prepared."""
-        num_state_qubits = 3 * num_sites
-        current_max_height = min(site, num_sites - site)
-        max_prepush_stack_length = min(site, num_sites - site - 2)
-        stack_qubits = [num_state_qubits - 1 - stack_index for stack_index in range(max(current_max_height, max_prepush_stack_length + 1))]
-        self.push_color_stack(circuit, 3 * site, 3 * site + 2, stack_qubits[:max_prepush_stack_length + 1])
-        if current_max_height >= 1:
-            self.pop_color_stack(circuit, 3 * site + 1, 3 * site + 2, stack_qubits[:current_max_height])
+        site_max_height = min(site, num_sites - site)
+        site_max_increasable_height = min(site, num_sites - site - 2)
+        stack_qubits = self.get_stack_qubits(3, num_sites, site)
+        self.push_color_stack(circuit, 3 * site, 3 * site + 2, stack_qubits[:site_max_increasable_height + 1])
+        self.pop_color_stack(circuit, 3 * site + 1, 3 * site + 2, stack_qubits[:site_max_height])
 
     def push_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
         """Pushes a binary color onto a packed stack through relative-phase gates.
@@ -461,11 +458,13 @@ class MotzkinCXPrep(MotzkinAncillaPrep):
         rp_ccx(circuit, control, color_qubit, stack_qubits[0])
 
     def pop_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
-        """Pops a binary color from a packed stack through relative-phase gates.
+        """Pops a binary color from a packed stack through relative-phase gates, leaving an empty stack untouched.
         :param circuit: Circuit receiving the pop.
         :param control: Qubit enabling the pop.
         :param color_qubit: Qubit receiving the top color.
-        :param stack_qubits: Stack qubits with the top first."""
+        :param stack_qubits: Stack qubits with the top first, empty where the walk cannot yet have climbed."""
+        if not stack_qubits:
+            return
         rp_cswap(circuit, control, stack_qubits[0], color_qubit)
         for index in range(len(stack_qubits) - 1):
             rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
@@ -479,15 +478,15 @@ class MotzkinDepthPrep(MotzkinAncillaPrep):
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
         :param site: Index of the site being prepared."""
-        color_and_stack = self.get_color_and_stack_qubits(3, num_sites, site)
+        stack_qubits = self.get_stack_qubits(3, num_sites, site)
         # Reversing the stack serves push and pop alike, so it runs once controlled on the site taking any step.
         circuit.cx(3 * site, 3 * site + 1)
-        apply_controlled_reversal(circuit, 3 * site + 1, color_and_stack[1:])
+        apply_controlled_reversal(circuit, 3 * site + 1, stack_qubits)
         circuit.cx(3 * site, 3 * site + 1)
         # Reversing the stack without its top completes the push.
-        apply_controlled_reversal(circuit, 3 * site, color_and_stack[2:])
+        apply_controlled_reversal(circuit, 3 * site, stack_qubits[1:])
         # Reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, 3 * site + 1, color_and_stack)
+        apply_controlled_reversal(circuit, 3 * site + 1, [3 * site + 2] + stack_qubits)
         # Writes color to the stack if up step
         circuit.ccx(3 * site, 3 * site + 2, 3 * num_sites - 1)
 
@@ -610,15 +609,14 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of sites in the Fredkin chain.
         :param site: Index of the site being prepared."""
-        color_and_stack = self.get_color_and_stack_qubits(2, num_sites, site)
+        stack_qubits = self.get_stack_qubits(2, num_sites, site)
         # A Fredkin site always steps, so the reversal shared by push and pop needs no control.
-        stack_qubits = color_and_stack[1:]
         for index in range(len(stack_qubits) // 2):
             circuit.swap(stack_qubits[index], stack_qubits[-1 - index])
         # Reversing the stack without its top completes the push; reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, 2 * site, color_and_stack[2:])
+        apply_controlled_reversal(circuit, 2 * site, stack_qubits[1:])
         circuit.x(2 * site)
-        apply_controlled_reversal(circuit, 2 * site, color_and_stack)
+        apply_controlled_reversal(circuit, 2 * site, [2 * site + 1] + stack_qubits)
         circuit.x(2 * site)
         circuit.ccx(2 * site, 2 * site + 1, 2 * num_sites - 1)
 
