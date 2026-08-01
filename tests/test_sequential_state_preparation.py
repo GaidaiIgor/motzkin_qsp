@@ -30,8 +30,6 @@ class TestStatePreparationHierarchy(TestCase):
         self.assertNotIn("prepare_template", ColoredMotzkinPrep.__dict__)
         self.assertNotIn("prepare", ColoredMotzkinPrep.__dict__)
         self.assertIn("prepare_color", ColoredMotzkinPrep.__dict__)
-        self.assertNotIn("push_color_stack", WalkStatePrep.__dict__)
-        self.assertIn("push_color_stack", TwoColorPrep.__dict__)
         for preparation_class in (MotzkinQubitPrep, MotzkinCXPrep, MotzkinDepthPrep):
             with self.subTest(preparation_class=preparation_class):
                 self.assertTrue(issubclass(preparation_class, ColoredMotzkinPrep))
@@ -56,6 +54,7 @@ class TestStatePreparationHierarchy(TestCase):
         for preparation_class in (MotzkinQubitPrep, MotzkinAncillaPrep):
             with self.subTest(preparation_class=preparation_class):
                 self.assertEqual(tuple(signature(preparation_class.prepare_directions).parameters)[:4], ("self", "circuit", "counts", "site"))
+                self.assertEqual(tuple(signature(preparation_class.update_registers).parameters), ("self", "circuit", "counts", "site"))
 
     def test_target_implementations_are_stateless(self):
         """Verifies preparation instances retain no state before or after building a circuit."""

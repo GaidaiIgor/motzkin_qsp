@@ -118,6 +118,16 @@ def walsh_hadamard_transform(angles: ndarray[float]) -> ndarray[float]:
     return coefficients
 
 
+def apply_controlled_reversal(circuit: QuantumCircuit, control: int, qubit_indices: list[int]):
+    """Reverses the order of the values held by a list of qubits, conditioned on a control qubit.
+    The reversal pairs the ends of the list inward, so its swaps act on disjoint qubits and the whole layer executes at once.
+    :param circuit: Circuit receiving the controlled swaps.
+    :param control: Qubit enabling the reversal.
+    :param qubit_indices: Qubits whose values are reversed, in the order they occupy the range."""
+    for index in range(len(qubit_indices) // 2):
+        circuit.cswap(control, qubit_indices[index], qubit_indices[-1 - index])
+
+
 def rp_cswap(circuit: QuantumCircuit, control: int, qubit1: int, qubit2: int):
     """Applies a five-CX relative-phase controlled swap.
     :param circuit: Circuit receiving the gate sequence.

@@ -24,8 +24,8 @@ from qiskit import QuantumCircuit, transpile
 from qiskit.circuit.library import XGate
 from qiskit.quantum_info import Statevector
 
-from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, controlled_counter_step, rp_ccx, \
-    rp_cswap
+from spin_chain_state_prep.common import apply_controlled_reversal, apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, \
+    controlled_counter_step, rp_ccx, rp_cswap
 
 __all__ = ["get_fredkin_circuit", "get_motzkin_circuit"]
 
@@ -73,11 +73,9 @@ class WalkStatePrep(ABC):
         :param circuit: Circuit receiving the site preparation.
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
         self.prepare_directions(circuit, counts, site)
         self.prepare_color(circuit, site)
-        self.update_registers(circuit, num_sites, max_height, site)
+        self.update_registers(circuit, counts, site)
 
     @abstractmethod
     def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
@@ -93,11 +91,10 @@ class WalkStatePrep(ABC):
         :param site: Index of the site being prepared."""
 
     @abstractmethod
-    def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
         """Updates family-specific height and color-stack registers.
         :param circuit: Circuit receiving the register update.
-        :param num_sites: Number of sites in the walk.
-        :param max_height: Maximum included walk height.
+        :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
 
     @abstractmethod
@@ -125,27 +122,26 @@ class WalkStatePrep(ABC):
 
 
 class TwoColorPrep(WalkStatePrep, ABC):
-    """Provides the two-color primitives shared by both walk families: a packed one-qubit color stack and the up-step angle."""
+    """Provides the two-color primitives shared by both walk families: the color-stack qubit layout and the up-step angle."""
 
-    def push_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
-        """Pushes a binary color onto a packed stack through relative-phase gates.
-        :param circuit: Circuit receiving the push.
-        :param control: Qubit enabling the push.
-        :param color_qubit: Qubit whose color is copied to the stack top.
-        :param stack_qubits: Stack qubits with the top first."""
-        for index in range(len(stack_qubits) - 2, -1, -1):
-            rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
-        rp_ccx(circuit, control, color_qubit, stack_qubits[0])
-
-    def pop_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
-        """Pops a binary color from a packed stack through relative-phase gates.
-        :param circuit: Circuit receiving the pop.
-        :param control: Qubit enabling the pop.
-        :param color_qubit: Qubit receiving the top color.
-        :param stack_qubits: Stack qubits with the top first."""
-        rp_cswap(circuit, control, stack_qubits[0], color_qubit)
-        for index in range(len(stack_qubits) - 1):
-            rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
+    def get_color_and_stack_qubits(self, qubits_per_site: int, num_sites: int, site: int) -> list[int]:
+        """Returns this site's color qubit followed by the color-stack qubits a push or a pop at this site can touch.
+        :param qubits_per_site: Number of qubits encoding one site.
+        :param num_sites: Number of sites in the walk.
+        :param site: Index of the site being prepared.
+        :return: The color qubit followed by the stack qubits from the top down."""
+        num_state_qubits = qubits_per_site * num_sites
+        # Max height that can be achieved before the site that we are currently preparing.
+        site_max_height = min(site, num_sites - site)
+        # Max height is limited by num_sites - site in the second half, but we cannot go up from that height, that's why -2.
+        site_max_increasable_height = min(site, num_sites - site - 2)
+        # Index 0 is the stack top, held in the last data qubit; deeper slots run downward in qubit index.
+        # For a given height h, stack indices run from 0 to h - 1.
+        # Push shifts stack up, so it needs another index, but only if height is still increasable. Pop needs just the regular range.
+        # Neither dominates so taking max between them determines maximum stack index needed at this site.
+        max_stack_index = max(site_max_increasable_height, site_max_height - 1)
+        stack_qubit_indices = [num_state_qubits - 1 - stack_index for stack_index in range(max_stack_index + 1)]
+        return [qubits_per_site * (site + 1) - 1] + stack_qubit_indices
 
     @staticmethod
     def up_step_angle(counts: list[list[int]], sites_left: int, height: int) -> float:
@@ -168,14 +164,6 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
         :param circuit: Circuit receiving the color preparation.
         :param site: Index of the Motzkin site being prepared."""
         circuit.ch(3 * site, 3 * site + 2)
-
-    @abstractmethod
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Applies the target-specific color-stack update for one site.
-        :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum bracket height included in the prepared state.
-        :param site: Index of the site being prepared."""
 
     @staticmethod
     def target_indices(num_sites: int) -> list[int]:
@@ -209,19 +197,16 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
         return indices
 
     @staticmethod
-    def build_completion_counts(num_sites: int, height_cap: int = None) -> list[list[int]]:
-        """Builds counts[sites_left][height] for 2-colored Motzkin completions bounded by a maximum height.
+    def build_completion_counts(num_sites: int) -> list[list[int]]:
+        """Builds counts[sites_left][height] for 2-colored Motzkin completions.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param height_cap: Maximum bracket height, or None to use the largest height reachable by a balanced word.
         :return: Completion-count table indexed by remaining sites and current height."""
-        max_height = num_sites // 2 if height_cap is None else height_cap
+        max_height = num_sites // 2
         counts = [[0] * (max_height + 2) for _ in range(num_sites + 1)]
         counts[0][0] = 1
         for sites_left in range(1, num_sites + 1):
             for height in range(max_height + 1):
-                counts[sites_left][height] = counts[sites_left - 1][height]
-                if height < max_height:
-                    counts[sites_left][height] += 2 * counts[sites_left - 1][height + 1]
+                counts[sites_left][height] = counts[sites_left - 1][height] + 2 * counts[sites_left - 1][height + 1]
                 if height:
                     counts[sites_left][height] += counts[sites_left - 1][height - 1]
         return counts
@@ -259,11 +244,8 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
         num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
-        current_max_height = min(site, num_sites - site, max_height)
-        num_state_qubits = 3 * num_sites
-        height_qubits = list(range(num_state_qubits, num_state_qubits + max(1, max_height.bit_length())))
-        active_height_qubits = height_qubits[:current_max_height.bit_length()]
+        current_max_height = min(site, num_sites - site)
+        active_height_qubits = list(range(3 * num_sites, 3 * num_sites + current_max_height.bit_length()))
         sites_left = num_sites - site
         up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
         down_angles = np.array([self.down_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
@@ -286,28 +268,24 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
         apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, active_height_qubits, 3 * site + 1)
         circuit.cx(3 * site, 3 * site + 1)
 
-    def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
         """Updates the binary height counter and target-specific color stack.
         :param circuit: Circuit receiving the register update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum reachable bracket height.
+        :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
-        self.update_height(circuit, num_sites, max_height, site)
-        self.update_stack(circuit, num_sites, max_height, site)
+        num_sites = len(counts) - 1
+        self.update_height(circuit, num_sites, site)
+        self.update_stack(circuit, num_sites, site)
 
-    def update_height(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_height(self, circuit: QuantumCircuit, num_sites: int, site: int):
         """Applies the shared bidirectional binary-counter update.
         :param circuit: Circuit receiving the height update.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum reachable bracket height.
         :param site: Index of the site being prepared."""
-        current_max_height = min(site, num_sites - site, max_height)
         num_state_qubits = 3 * num_sites
-        height_qubits = list(range(num_state_qubits, num_state_qubits + max(1, max_height.bit_length())))
-        outgoing_height_qubits = height_qubits[:min(max_height, site + 1, num_sites - site - 1).bit_length()]
-        active_height_qubits = height_qubits[:current_max_height.bit_length()]
-        stack_span = min(max_height, site + 1, num_sites - site)
-        clean_tail = list(range(3 * (site + 1), num_state_qubits - stack_span))
+        outgoing_height_qubits = list(range(num_state_qubits, num_state_qubits + min(site + 1, num_sites - site - 1).bit_length()))
+        active_height_qubits = list(range(num_state_qubits, num_state_qubits + min(site, num_sites - site).bit_length()))
+        clean_tail = list(range(3 * (site + 1), num_state_qubits - min(num_sites // 2, site + 1, num_sites - site)))
         self.update_binary_height(circuit, 3 * site, 3 * site + 1, outgoing_height_qubits, active_height_qubits, clean_tail)
 
     def update_binary_height(self, circuit: QuantumCircuit, up_control: int, down_control: int, outgoing_height_qubits: list[int],
@@ -331,13 +309,19 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
         for qubit in updated_height_qubits:
             circuit.cx(down_control, qubit)
 
+    @abstractmethod
+    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
+        """Applies the target-specific color-stack update for one site.
+        :param circuit: Circuit receiving the stack update.
+        :param num_sites: Number of spin-2 sites in the Motzkin chain.
+        :param site: Index of the site being prepared."""
+
     def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
         """Writes the final forced down step and returns the height counter to zero.
         :param circuit: Circuit receiving the final operations.
         :param num_sites: Number of spin-2 sites in the Motzkin chain."""
-        num_state_qubits = 3 * num_sites
-        circuit.cx(num_state_qubits, 3 * num_sites - 2)
-        circuit.cx(3 * num_sites - 2, num_state_qubits)
+        circuit.cx(3 * num_sites, 3 * num_sites - 2)
+        circuit.cx(3 * num_sites - 2, 3 * num_sites)
 
 
 class MotzkinQubitPrep(ColoredMotzkinPrep):
@@ -348,7 +332,25 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
         :param height_cap: Maximum bracket height included, or None for the exact state.
         :return: Quantum circuit preparing the requested colored Motzkin state."""
-        return super().prepare_template(QuantumCircuit(3 * num_sites), self.build_completion_counts(num_sites, height_cap))
+        counts = self.build_completion_counts(num_sites) if height_cap is None else self.build_capped_completion_counts(num_sites, height_cap)
+        return super().prepare_template(QuantumCircuit(3 * num_sites), counts)
+
+    @staticmethod
+    def build_capped_completion_counts(num_sites: int, height_cap: int) -> list[list[int]]:
+        """Builds counts[sites_left][height] over only those completions that never rise above a height cap.
+        Capping is not a truncation of the exact table: forbidding the up step at the cap deletes completions the
+        exact recurrence counts, so entries below the cap shrink too and the whole table must be rebuilt.
+        :param num_sites: Number of spin-2 sites in the Motzkin chain.
+        :param height_cap: Highest bracket height the prepared words may reach.
+        :return: Completion-count table indexed by remaining sites and current height."""
+        counts = [[0] * (height_cap + 2) for _ in range(num_sites + 1)]
+        counts[0][0] = 1
+        for sites_left in range(1, num_sites + 1):
+            for height in range(height_cap + 1):
+                counts[sites_left][height] = counts[sites_left - 1][height] + 2 * counts[sites_left - 1][height + 1]
+                if height:
+                    counts[sites_left][height] += counts[sites_left - 1][height - 1]
+        return counts
 
     def initialize_registers(self, circuit: QuantumCircuit):
         """Initializes the stack sentinel representing height zero.
@@ -394,20 +396,13 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
             down_angles[stack_value] = self.down_step_angle(counts, sites_left, stack_value.bit_length() - 1)
         apply_uniformly_controlled_ry_full(circuit, down_angles, stack_window + [3 * site], 3 * site + 1)
 
-    def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Updates the stack-encoded height and color stack together.
+    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
+        """Updates the sentinel stack, this target's only register, with exact controlled shifts.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum bracket height included in the prepared state.
+        :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
-        self.update_stack(circuit, num_sites, max_height, site)
-
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Updates the sentinel stack with exact controlled shifts.
-        :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum bracket height included in the prepared state.
-        :param site: Index of the site being prepared."""
+        num_sites = len(counts) - 1
+        max_height = len(counts[0]) - 2
         num_state_qubits = 3 * num_sites
         current_max_height = min(site, num_sites - site, max_height)
         max_prepush_stack_top = min(site, num_sites - site - 2, max_height - 1)
@@ -436,63 +431,65 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
         :return: Analytic fidelity of the capped uniform superposition."""
         if height_cap is None or height_cap >= num_sites // 2:
             return 1
-        return cls.build_completion_counts(num_sites, height_cap)[num_sites][0] / cls.build_completion_counts(num_sites)[num_sites][0]
+        return cls.build_capped_completion_counts(num_sites, height_cap)[num_sites][0] / cls.build_completion_counts(num_sites)[num_sites][0]
 
 
 class MotzkinCXPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing CX count."""
 
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
         """Pushes or pops one color with CX-efficient relative-phase gates.
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum reachable bracket height.
         :param site: Index of the site being prepared."""
         num_state_qubits = 3 * num_sites
-        current_max_height = min(site, num_sites - site, max_height)
+        current_max_height = min(site, num_sites - site)
         max_prepush_stack_length = min(site, num_sites - site - 2)
         stack_qubits = [num_state_qubits - 1 - stack_index for stack_index in range(max(current_max_height, max_prepush_stack_length + 1))]
         self.push_color_stack(circuit, 3 * site, 3 * site + 2, stack_qubits[:max_prepush_stack_length + 1])
         if current_max_height >= 1:
             self.pop_color_stack(circuit, 3 * site + 1, 3 * site + 2, stack_qubits[:current_max_height])
 
+    def push_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
+        """Pushes a binary color onto a packed stack through relative-phase gates.
+        :param circuit: Circuit receiving the push.
+        :param control: Qubit enabling the push.
+        :param color_qubit: Qubit whose color is copied to the stack top.
+        :param stack_qubits: Stack qubits with the top first."""
+        for index in range(len(stack_qubits) - 2, -1, -1):
+            rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
+        rp_ccx(circuit, control, color_qubit, stack_qubits[0])
+
+    def pop_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
+        """Pops a binary color from a packed stack through relative-phase gates.
+        :param circuit: Circuit receiving the pop.
+        :param control: Qubit enabling the pop.
+        :param color_qubit: Qubit receiving the top color.
+        :param stack_qubits: Stack qubits with the top first."""
+        rp_cswap(circuit, control, stack_qubits[0], color_qubit)
+        for index in range(len(stack_qubits) - 1):
+            rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
+
 
 class MotzkinDepthPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing circuit depth."""
 
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
         """Applies merged reversal layers for both possible stack directions.
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param max_height: Maximum reachable bracket height.
         :param site: Index of the site being prepared."""
-        num_state_qubits = 3 * num_sites
-        current_max_height = min(site, num_sites - site, max_height)
-        max_height_before_up = min(site, num_sites - site - 2, max_height)
-        can_pop = current_max_height >= 1
-        top_stack_slot = max(max_height_before_up, current_max_height - 1 if can_pop else 0)
-        stack_slots = [num_state_qubits - 1 - stack_index for stack_index in range(top_stack_slot + 1)]
-        stack_reversal_pairs = [(stack_slots[index], stack_slots[top_stack_slot - index]) for index in range((top_stack_slot + 1) // 2)]
-        stack_tail_reversal_pairs = [(stack_slots[1 + index], stack_slots[top_stack_slot - index]) for index in range(top_stack_slot // 2)]
-        color_and_stack = [3 * site + 2] + stack_slots
-        color_stack_reversal_pairs = [(color_and_stack[index], color_and_stack[top_stack_slot + 1 - index]) for index in range((top_stack_slot + 2) // 2)]
-
-        if can_pop:
-            circuit.cx(3 * site, 3 * site + 1)
-            for slot_a, slot_b in stack_reversal_pairs:
-                circuit.cswap(3 * site + 1, slot_a, slot_b)
-            circuit.cx(3 * site, 3 * site + 1)
-            for slot_a, slot_b in stack_tail_reversal_pairs:
-                circuit.cswap(3 * site, slot_a, slot_b)
-            for slot_a, slot_b in color_stack_reversal_pairs:
-                circuit.cswap(3 * site + 1, slot_a, slot_b)
-            circuit.ccx(3 * site, 3 * site + 2, num_state_qubits - 1)
-            return
-        for slot_a, slot_b in stack_reversal_pairs:
-            circuit.cswap(3 * site, slot_a, slot_b)
-        for slot_a, slot_b in stack_tail_reversal_pairs:
-            circuit.cswap(3 * site, slot_a, slot_b)
-        circuit.ccx(3 * site, 3 * site + 2, num_state_qubits - 1)
+        color_and_stack = self.get_color_and_stack_qubits(3, num_sites, site)
+        # Reversing the stack serves push and pop alike, so it runs once controlled on the site taking any step.
+        circuit.cx(3 * site, 3 * site + 1)
+        apply_controlled_reversal(circuit, 3 * site + 1, color_and_stack[1:])
+        circuit.cx(3 * site, 3 * site + 1)
+        # Reversing the stack without its top completes the push.
+        apply_controlled_reversal(circuit, 3 * site, color_and_stack[2:])
+        # Reversing it with the color completes the pop.
+        apply_controlled_reversal(circuit, 3 * site + 1, color_and_stack)
+        # Writes color to the stack if up step
+        circuit.ccx(3 * site, 3 * site + 2, 3 * num_sites - 1)
 
 
 class ColoredFredkinPrep(TwoColorPrep, ABC):
@@ -503,14 +500,6 @@ class ColoredFredkinPrep(TwoColorPrep, ABC):
         :param circuit: Circuit receiving the color preparation.
         :param site: Index of the Fredkin site being prepared."""
         circuit.ch(2 * site, 2 * site + 1)
-
-    @abstractmethod
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Applies the target-specific color-stack update for one site.
-        :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
-        :param site: Index of the site being prepared."""
 
     @staticmethod
     def build_completion_counts(num_sites: int) -> list[list[int]]:
@@ -578,11 +567,8 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
         num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
-        current_max_height = min(site, num_sites - site, max_height)
-        num_state_qubits = 2 * num_sites
-        height_qubits = list(range(num_state_qubits, num_state_qubits + max(1, max_height.bit_length())))
-        active_height_qubits = height_qubits[:current_max_height.bit_length()]
+        current_max_height = min(site, num_sites - site)
+        active_height_qubits = list(range(2 * num_sites, 2 * num_sites + current_max_height.bit_length()))
         sites_left = num_sites - site
         up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
         self.apply_height_rotations(circuit, site, active_height_qubits, up_angles)
@@ -595,65 +581,46 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
         :param up_angles: Up-step angles indexed by each reachable height."""
         apply_uniformly_controlled_ry_prefix(circuit, up_angles[site % 2::2], active_height_qubits[1:], 2 * site)
 
-    def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
         """Updates the binary height counter and target-specific color stack.
         :param circuit: Circuit receiving the register update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
+        :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
-        self.update_height(circuit, num_sites, max_height, site)
-        self.update_stack(circuit, num_sites, max_height, site)
+        num_sites = len(counts) - 1
+        self.update_height(circuit, num_sites, site)
+        self.update_stack(circuit, num_sites, site)
 
-    def update_height(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_height(self, circuit: QuantumCircuit, num_sites: int, site: int):
         """Increments the height counter on an up step and decrements it on a down step.
         :param circuit: Circuit receiving the height update.
         :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
         :param site: Index of the site being prepared."""
-        current_max_height = min(site, num_sites - site, max_height)
+        current_max_height = min(site, num_sites - site)
         num_state_qubits = 2 * num_sites
-        height_qubits = list(range(num_state_qubits, num_state_qubits + max(1, max_height.bit_length())))
-        clean_tail = list(range(2 * (site + 1), num_state_qubits - min(max_height, site + 1, num_sites - site)))
-        outgoing_height_qubits = height_qubits[:min(site + 1, num_sites - site - 1).bit_length()]
+        clean_tail = list(range(2 * (site + 1), num_state_qubits - min(site + 1, num_sites - site)))
+        outgoing_height_qubits = list(range(num_state_qubits, num_state_qubits + min(site + 1, num_sites - site - 1).bit_length()))
         controlled_counter_step(circuit, 2 * site, outgoing_height_qubits, clean_tail, 1)
         if current_max_height >= 1:
             circuit.x(2 * site)
-            controlled_counter_step(circuit, 2 * site, height_qubits[:current_max_height.bit_length()], clean_tail, -1)
+            controlled_counter_step(circuit, 2 * site, list(range(num_state_qubits, num_state_qubits + current_max_height.bit_length())), clean_tail, -1)
             circuit.x(2 * site)
 
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
         """Pushes one color on an up step and pops one on a down step through merged reversal layers.
         :param circuit: Circuit receiving the stack update.
         :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
         :param site: Index of the site being prepared."""
-        num_state_qubits = 2 * num_sites
-        current_max_height = min(site, num_sites - site, max_height)
-        max_height_before_up = min(site, num_sites - site - 2, max_height)
-        can_pop = current_max_height >= 1
-        top_stack_slot = max(max_height_before_up, current_max_height - 1 if can_pop else 0)
-        stack_slots = [num_state_qubits - 1 - stack_index for stack_index in range(top_stack_slot + 1)]
-        stack_reversal_pairs = [(stack_slots[index], stack_slots[top_stack_slot - index]) for index in range((top_stack_slot + 1) // 2)]
-        stack_tail_reversal_pairs = [(stack_slots[1 + index], stack_slots[top_stack_slot - index]) for index in range(top_stack_slot // 2)]
-        color_and_stack = [2 * site + 1] + stack_slots
-        color_stack_reversal_pairs = [(color_and_stack[index], color_and_stack[top_stack_slot + 1 - index]) for index in range((top_stack_slot + 2) // 2)]
-        if can_pop:
-            # A Fredkin site always steps, so the reversal shared by push and pop needs no control.
-            for slot_a, slot_b in stack_reversal_pairs:
-                circuit.swap(slot_a, slot_b)
-            for slot_a, slot_b in stack_tail_reversal_pairs:
-                circuit.cswap(2 * site, slot_a, slot_b)
-            circuit.x(2 * site)
-            for slot_a, slot_b in color_stack_reversal_pairs:
-                circuit.cswap(2 * site, slot_a, slot_b)
-            circuit.x(2 * site)
-            circuit.ccx(2 * site, 2 * site + 1, num_state_qubits - 1)
-            return
-        for slot_a, slot_b in stack_reversal_pairs:
-            circuit.cswap(2 * site, slot_a, slot_b)
-        for slot_a, slot_b in stack_tail_reversal_pairs:
-            circuit.cswap(2 * site, slot_a, slot_b)
-        circuit.ccx(2 * site, 2 * site + 1, num_state_qubits - 1)
+        color_and_stack = self.get_color_and_stack_qubits(2, num_sites, site)
+        # A Fredkin site always steps, so the reversal shared by push and pop needs no control.
+        stack_qubits = color_and_stack[1:]
+        for index in range(len(stack_qubits) // 2):
+            circuit.swap(stack_qubits[index], stack_qubits[-1 - index])
+        # Reversing the stack without its top completes the push; reversing it with the color completes the pop.
+        apply_controlled_reversal(circuit, 2 * site, color_and_stack[2:])
+        circuit.x(2 * site)
+        apply_controlled_reversal(circuit, 2 * site, color_and_stack)
+        circuit.x(2 * site)
+        circuit.ccx(2 * site, 2 * site + 1, 2 * num_sites - 1)
 
     def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
         """Clears the deterministic final height-counter bit.
@@ -683,8 +650,7 @@ class FredkinQubitPrep(ColoredFredkinPrep):
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
         num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
-        current_max_height = min(site, num_sites - site, max_height)
+        current_max_height = min(site, num_sites - site)
         num_state_qubits = 2 * num_sites
         sites_left = num_sites - site
         stack_window = [num_state_qubits - 1 - stack_index for stack_index in range(current_max_height + 1)]
@@ -707,23 +673,15 @@ class FredkinQubitPrep(ColoredFredkinPrep):
             up_angles[stack_value] = self.up_step_angle(counts, sites_left, stack_value.bit_length() - 1)
         apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, 2 * site)
 
-    def update_registers(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Updates the stack-encoded height and color stack together.
+    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
+        """Updates the sentinel stack, this target's only register, with exact controlled shifts.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
+        :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
-        self.update_stack(circuit, num_sites, max_height, site)
-
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, max_height: int, site: int):
-        """Updates the sentinel stack with exact controlled shifts.
-        :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param max_height: Maximum reachable walk height.
-        :param site: Index of the site being prepared."""
+        num_sites = len(counts) - 1
         num_state_qubits = 2 * num_sites
-        current_max_height = min(site, num_sites - site, max_height)
-        max_prepush_stack_top = min(site, num_sites - site - 2, max_height - 1)
+        current_max_height = min(site, num_sites - site)
+        max_prepush_stack_top = min(site, num_sites - site - 2)
         for stack_index in range(max_prepush_stack_top, -1, -1):
             circuit.cswap(2 * site, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
         circuit.ccx(2 * site, 2 * site + 1, num_state_qubits - 1)
