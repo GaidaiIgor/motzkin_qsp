@@ -43,15 +43,6 @@ $N=1,\ldots,20$ show the finite-size constants:
 
 ![Transpiled circuit depth for all Motzkin optimization targets](plots/out/motzkin_opt_qubits_cx_depth_depth.png)
 
-The qubit-optimized implementation also supports height-capped preparation, which decreases
-required state-preparation resources at the cost of fidelity. The fidelity is the ratio of
-the number of valid words within the cap to the total number of valid words; it is not
-generally linear in the difference between the exact maximum height and the cap.
-
-```python
-qubit_circuit = get_motzkin_circuit(num_sites=8, optimization_target="qubits", height_cap=2)
-```
-
 ### Fredkin states
 
 `get_fredkin_circuit` builds a circuit that prepares the exact 2-colored Fredkin (Dyck) state for an even

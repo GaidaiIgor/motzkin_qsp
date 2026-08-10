@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.0
+
+- Removed height-capped Motzkin preparation: focus repo on exact state prep.
+
 ## v0.4.1
 
 - Unified CX- and depth-optimized Motzkin branch rotations on the prefix multiplexor: asymptotically fewer CX and less depth; removed the don't-care path.

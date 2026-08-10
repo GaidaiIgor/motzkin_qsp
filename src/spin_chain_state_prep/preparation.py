@@ -14,8 +14,6 @@ concrete leaf below; every class shares the WalkStatePrep template and the TwoCo
             +-- FredkinAncillaPrep  (targets "cx" and "depth", which coincide)
             +-- FredkinQubitPrep  (target "qubits"; ancilla-free)"""
 
-from __future__ import annotations
-
 from abc import ABC, abstractmethod
 
 import numpy as np
@@ -30,23 +28,21 @@ from spin_chain_state_prep.common import apply_controlled_reversal, apply_unifor
 __all__ = ["get_fredkin_circuit", "get_motzkin_circuit"]
 
 
-def get_motzkin_circuit(num_sites: int, optimization_target: str, **options: object) -> QuantumCircuit:
-    """Builds a Motzkin state-preparation circuit for an optimization target.
+def get_motzkin_circuit(num_sites: int, optimization_target: str) -> QuantumCircuit:
+    """Builds an exact 2-colored Motzkin state-preparation circuit for an optimization target.
     :param num_sites: Number of spin-2 sites in the Motzkin chain.
     :param optimization_target: Optimization target chosen from qubits, cx, or depth.
-    :param options: Target-specific preparation arguments.
     :return: Quantum circuit produced by the corresponding preparation class."""
-    return {"qubits": MotzkinQubitPrep(), "cx": MotzkinCXPrep(), "depth": MotzkinDepthPrep()}[optimization_target].prepare(num_sites, **options)
+    return {"qubits": MotzkinQubitPrep(), "cx": MotzkinCXPrep(), "depth": MotzkinDepthPrep()}[optimization_target].prepare(num_sites)
 
 
-def get_fredkin_circuit(num_sites: int, optimization_target: str, **options: object) -> QuantumCircuit:
+def get_fredkin_circuit(num_sites: int, optimization_target: str) -> QuantumCircuit:
     """Builds an exact 2-colored Fredkin state-preparation circuit for an optimization target.
     :param num_sites: Even number of sites in the Fredkin chain.
     :param optimization_target: Optimization target chosen from qubits, cx, or depth.
-    :param options: Target-specific preparation arguments.
     :return: Quantum circuit produced by the corresponding preparation class."""
     # The cx and depth targets coincide for Fredkin, so both resolve to FredkinAncillaPrep.
-    return {"qubits": FredkinQubitPrep(), "cx": FredkinAncillaPrep(), "depth": FredkinAncillaPrep()}[optimization_target].prepare(num_sites, **options)
+    return {"qubits": FredkinQubitPrep(), "cx": FredkinAncillaPrep(), "depth": FredkinAncillaPrep()}[optimization_target].prepare(num_sites)
 
 
 class WalkStatePrep(ABC):
@@ -150,11 +146,11 @@ class TwoColorPrep(WalkStatePrep, ABC):
         :param counts: Walk completion-count table indexed by remaining sites and current height.
         :param sites_left: Remaining sites, including the current one.
         :param height: Current walk height.
-        :return: Rotation angle encoding the up-step probability, or zero when the step is impossible."""
-        if counts[sites_left][height] == 0 or height == len(counts[0]) - 2:
+        :return: Rotation angle encoding the up-step probability, or zero when the height is unreachable."""
+        # A Fredkin walk steps at every site, so its heights alternate in parity and half the tabulated pairs count no completions at all.
+        if counts[sites_left][height] == 0:
             return 0
-        probability = 2 * counts[sites_left - 1][height + 1] / counts[sites_left][height]
-        return 2 * np.arcsin(np.sqrt(min(1, probability)))
+        return 2 * np.arcsin(np.sqrt(2 * counts[sites_left - 1][height + 1] / counts[sites_left][height]))
 
 
 class ColoredMotzkinPrep(TwoColorPrep, ABC):
@@ -218,14 +214,11 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
         :param counts: Motzkin completion-count table.
         :param sites_left: Remaining sites, including the current one.
         :param height: Current bracket height.
-        :return: Rotation angle encoding the conditional down-step probability, or zero when impossible."""
+        :return: Rotation angle encoding the conditional down-step probability, or zero at height zero, where no down step exists."""
         if height == 0:
             return 0
         total = counts[sites_left - 1][height] + counts[sites_left - 1][height - 1]
-        if total == 0:
-            return 0
-        probability = counts[sites_left - 1][height - 1] / total
-        return 2 * np.arcsin(np.sqrt(min(1, probability)))
+        return 2 * np.arcsin(np.sqrt(counts[sites_left - 1][height - 1] / total))
 
 
 class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
@@ -328,30 +321,11 @@ class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
 class MotzkinQubitPrep(ColoredMotzkinPrep):
     """Prepares colored Motzkin states with no ancillary qubits."""
 
-    def prepare(self, num_sites: int, height_cap: int = None) -> QuantumCircuit:
-        """Builds a qubit-optimized exact or height-capped circuit.
+    def prepare(self, num_sites: int) -> QuantumCircuit:
+        """Builds a qubit-optimized exact circuit on exactly three qubits per site.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param height_cap: Maximum bracket height included, or None for the exact state.
-        :return: Quantum circuit preparing the requested colored Motzkin state."""
-        counts = self.build_completion_counts(num_sites) if height_cap is None else self.build_capped_completion_counts(num_sites, height_cap)
-        return super().prepare_template(QuantumCircuit(3 * num_sites), counts)
-
-    @staticmethod
-    def build_capped_completion_counts(num_sites: int, height_cap: int) -> list[list[int]]:
-        """Builds counts[sites_left][height] over only those completions that never rise above a height cap.
-        Capping is not a truncation of the exact table: forbidding the up step at the cap deletes completions the
-        exact recurrence counts, so entries below the cap shrink too and the whole table must be rebuilt.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param height_cap: Highest bracket height the prepared words may reach.
-        :return: Completion-count table indexed by remaining sites and current height."""
-        counts = [[0] * (height_cap + 2) for _ in range(num_sites + 1)]
-        counts[0][0] = 1
-        for sites_left in range(1, num_sites + 1):
-            for height in range(height_cap + 1):
-                counts[sites_left][height] = counts[sites_left - 1][height] + 2 * counts[sites_left - 1][height + 1]
-                if height:
-                    counts[sites_left][height] += counts[sites_left - 1][height - 1]
-        return counts
+        :return: Quantum circuit preparing the exact colored Motzkin state."""
+        return super().prepare_template(QuantumCircuit(3 * num_sites), self.build_completion_counts(num_sites))
 
     def initialize_registers(self, circuit: QuantumCircuit):
         """Initializes the stack sentinel representing height zero.
@@ -364,8 +338,7 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
         num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
-        current_max_height = min(site, num_sites - site, max_height)
+        current_max_height = min(site, num_sites - site)
         num_state_qubits = 3 * num_sites
         sites_left = num_sites - site
         stack_window = [num_state_qubits - 1 - stack_index for stack_index in range(current_max_height + 1)]
@@ -403,10 +376,9 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
         :param counts: Completion-count table indexed by remaining sites and current height.
         :param site: Index of the site being prepared."""
         num_sites = len(counts) - 1
-        max_height = len(counts[0]) - 2
         num_state_qubits = 3 * num_sites
-        current_max_height = min(site, num_sites - site, max_height)
-        max_prepush_stack_top = min(site, num_sites - site - 2, max_height - 1)
+        current_max_height = min(site, num_sites - site)
+        max_prepush_stack_top = min(site, num_sites - site - 2)
         for stack_index in range(max_prepush_stack_top, -1, -1):
             circuit.cswap(3 * site, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
         circuit.ccx(3 * site, 3 * site + 2, num_state_qubits - 1)
@@ -423,16 +395,6 @@ class MotzkinQubitPrep(ColoredMotzkinPrep):
         circuit.x(3 * num_sites - 2)
         circuit.cx(3 * num_sites - 2, 3 * num_sites - 1)
         circuit.x(3 * num_sites - 2)
-
-    @classmethod
-    def fidelity_of_cap(cls: type[MotzkinQubitPrep], num_sites: int, height_cap: int) -> float:
-        """Computes the exact fidelity |<capped|full>|^2 = M_cap / M against the full Motzkin state.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param height_cap: Maximum bracket height kept, or None for the exact state.
-        :return: Analytic fidelity of the capped uniform superposition."""
-        if height_cap is None or height_cap >= num_sites // 2:
-            return 1
-        return cls.build_capped_completion_counts(num_sites, height_cap)[num_sites][0] / cls.build_completion_counts(num_sites)[num_sites][0]
 
 
 class MotzkinCXPrep(MotzkinAncillaPrep):

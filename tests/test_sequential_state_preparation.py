@@ -43,8 +43,7 @@ class TestStatePreparationHierarchy(TestCase):
 
     def test_target_interfaces_expose_only_relevant_arguments(self):
         """Verifies each concrete target presents only its supported preparation arguments."""
-        self.assertEqual(tuple(signature(MotzkinQubitPrep.prepare).parameters), ("self", "num_sites", "height_cap"))
-        for preparation_class in (MotzkinCXPrep, MotzkinDepthPrep):
+        for preparation_class in (MotzkinQubitPrep, MotzkinCXPrep, MotzkinDepthPrep):
             with self.subTest(preparation_class=preparation_class):
                 self.assertEqual(tuple(signature(preparation_class.prepare).parameters), ("self", "num_sites"))
 
@@ -112,13 +111,6 @@ class TestSequentialExactPreparation(TestCase):
                 self.assertEqual(circuit.num_qubits, 3 * chain_length + expected_ancilla_count)
                 assert_exact_colored_motzkin_state(self, circuit, chain_length)
 
-    def test_explicit_maximum_cap_prepares_exact_state(self):
-        """Verifies the no-ancilla circuit with the height cap set to its maximum useful value stays exact."""
-        chain_length = 4
-        circuit = get_motzkin_circuit(chain_length, "qubits", height_cap=chain_length // 2)
-        self.assertEqual(circuit.num_qubits, 3 * chain_length)
-        assert_exact_colored_motzkin_state(self, circuit, chain_length)
-
     def test_resource_info_verifies_transpiled_ancilla_circuit(self):
         """Verifies the shared resource-info path runs statevector validation."""
         chain_length = 3
@@ -128,20 +120,6 @@ class TestSequentialExactPreparation(TestCase):
         self.assertGreater(resource_info["cx"], 0)
         self.assertGreater(resource_info["depth"], 0)
         self.assertAlmostEqual(resource_info["fidelity"], 1, places=10)
-
-
-class TestSequentialCappedPreparation(TestCase):
-    """Checks height-capped sequential state preparation."""
-
-    def test_capped_circuit_fidelity_matches_analytic_value(self):
-        """Verifies capped-state fidelity against the exact analytic cap fraction."""
-        chain_length = 4
-        height_cap = 1
-        circuit = get_motzkin_circuit(chain_length, "qubits", height_cap=height_cap)
-        motzkin_word_count = ColoredMotzkinPrep.build_completion_counts(chain_length)[chain_length][0]
-        target_basis_indices = np.array(ColoredMotzkinPrep.target_indices(chain_length), dtype=int)
-        self.assertAlmostEqual(fidelity_against_uniform_target(circuit, motzkin_word_count, target_basis_indices),
-                               MotzkinQubitPrep.fidelity_of_cap(chain_length, height_cap), places=10)
 
 
 def assert_exact_colored_motzkin_state(test_case: TestCase, circuit: QuantumCircuit, chain_length: int):
