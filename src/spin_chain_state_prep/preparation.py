@@ -1,27 +1,30 @@
 """Defines the colored-walk state-preparation class hierarchy and its circuit primitives.
 
 The get_motzkin_circuit and get_fredkin_circuit factories dispatch on the optimization target to a
-concrete leaf below; every class shares the WalkStatePrep template and the TwoColorPrep color stack:
+concrete leaf below; every class shares the WalkStatePrep template and the TwoColorPrep color stack,
+and the two ancilla-free leaves share the borrowing of BorrowedCounterPrep on top of that:
 
     WalkStatePrep  (abstract)
+    +-- BorrowedCounterPrep  (abstract; counter borrowed from the data qubits, cleared against a stack sentinel)
     +-- TwoColorPrep  (abstract)
         +-- ColoredMotzkinPrep  (abstract; 3 qubits/site)
-        |   +-- MotzkinAncillaPrep  (abstract; binary height counter)
+        |   +-- MotzkinAncillaPrep  (abstract; height counter in a register of its own)
         |   |   +-- MotzkinCXPrep  (target "cx")
         |   |   +-- MotzkinDepthPrep  (target "depth")
-        |   +-- MotzkinQubitPrep  (target "qubits"; ancilla-free)
+        |   +-- MotzkinQubitPrep  (target "qubits"; ancilla-free, + BorrowedCounterPrep)
         +-- ColoredFredkinPrep  (abstract; 2 qubits/site)
             +-- FredkinAncillaPrep  (targets "cx" and "depth", which coincide)
-            +-- FredkinQubitPrep  (target "qubits"; ancilla-free)
+            +-- FredkinQubitPrep  (target "qubits"; ancilla-free, + BorrowedCounterPrep)
 
 Each concrete preparation hands its qubits out through the matching layout below, which owns both the placement and
-every query about it:
+every query about it, and where the ancilla-free targets again share one class:
 
     Layout  (abstract)
+    +-- BorrowedCounterLayout  (abstract; sentinel slot, and the borrowing of the counter and its carries)
     +-- MotzkinLayout  (3 qubits/site: up, down, color)
-    |   +-- MotzkinQubitLayout  (sentinel stack, borrowed counter)
+    |   +-- MotzkinQubitLayout  (+ BorrowedCounterLayout)
     +-- FredkinLayout  (2 qubits/site: step, color)
-        +-- FredkinQubitLayout  (sentinel stack, no counter)"""
+        +-- FredkinQubitLayout  (+ BorrowedCounterLayout)"""
 
 from __future__ import annotations
 
@@ -58,62 +61,299 @@ def get_fredkin_circuit(num_sites: int, optimization_target: str) -> QuantumCirc
     return {"qubits": FredkinQubitPrep(), "cx": FredkinAncillaPrep(), "depth": FredkinAncillaPrep()}[optimization_target].prepare(num_sites)
 
 
-class WalkStatePrep(ABC):
-    """Prepares colored walk states through a family- and target-specific template."""
+@dataclass
+class Layout(ABC):
+    """Represents a layout of logical registers within qubits.
+    :var num_sites: Number of sites in the walk.
+    :var prepared_sites: Number of sites already prepared, which is also the index of the site being prepared now.
+    :var site_qubits: Qubits encoding the site being prepared, in the order its family writes them.
+    :var stack_qubits: Every color-stack qubit this site's update touches, the top slot first.
+    :var height_qubits: Height-counter qubits this site's step works on, in little-endian order.
+    :var carry_qubits: Clean qubits the carry chain of that step runs on.
+    :var qubits_per_site: Number of qubits one site of the walk family occupies.
+    :var height_shift: Number of low height bits the counter leaves out because the walk family fixes them, so that the
+        counter holds the height shifted down by that many places."""
+    num_sites: int
+    prepared_sites: int
+    site_qubits: list[int]
+    stack_qubits: list[int]
+    height_qubits: list[int]
+    carry_qubits: list[int]
+    qubits_per_site: ClassVar[int]
+    height_shift: ClassVar[int] = 0
 
-    def prepare_template(self, circuit: QuantumCircuit, counts: list[list[int]], layout: dict[int, dict[str, list[int]]]) -> QuantumCircuit:
+    @classmethod
+    def at(cls, num_sites: int, prepared_sites: int) -> Layout:
+        """Hands the qubits of the walk out to the registers one site operates on.
+        What neither the site, the stack nor the counter holds in between is where the carry chain of the height step
+        goes. A register this site does not use comes back empty.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared, which is the site the layout is for.
+        :return: Layout of the registers that site operates on."""
+        site_qubits = list(range(cls.qubits_per_site * prepared_sites, cls.qubits_per_site * (prepared_sites + 1)))
+        stack_qubits = cls.get_stack_qubits(num_sites, prepared_sites)
+        height_size = cls.get_required_height_size(num_sites, prepared_sites)
+        carry_size = cls.get_required_carry_size(height_size)
+        free_qubits = list(range(site_qubits[-1] + 1, cls.qubits_per_site * num_sites - len(stack_qubits)))
+        height_qubits, carry_qubits = cls.get_height_and_carry_qubits(num_sites, prepared_sites, height_size, carry_size, free_qubits)
+        return cls(num_sites, prepared_sites, site_qubits, stack_qubits, height_qubits, carry_qubits)
+
+    @classmethod
+    def get_stack_qubits(cls, num_sites: int, prepared_sites: int) -> list[int]:
+        """Returns the color-stack qubits the site prepared at that count operates on.
+        The stack fills the last data qubits, one slot per unmatched up step, running from the top slot downward. A push
+        reaches one slot deeper than the colors standing there while the walk can still climb, so that slot belongs to
+        the site as well.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: Stack qubits, top slot first, empty where the walk can neither have climbed nor climb any further."""
+        num_state_qubits = cls.qubits_per_site * num_sites
+        stack = [num_state_qubits - 1 - slot for slot in range(cls.get_max_height(num_sites, prepared_sites))]
+        if cls.can_still_climb(num_sites, prepared_sites):
+            if not stack:
+                stack = [num_state_qubits - 1]
+            else:
+                stack = stack + [stack[-1] - 1]
+        return stack
+
+    @classmethod
+    def get_required_height_size(cls, num_sites: int, prepared_sites: int) -> int:
+        """Returns how many qubits the height counter of the site prepared at that count needs.
+        The counter holds the height standing there, and a step reaches one height higher while the walk can still climb,
+        so the register covers that height as well. Crossing a power of two is what makes it one qubit wider.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: Number of counter qubits needed, none while only height zero is reachable."""
+        height_bound = cls.get_max_height(num_sites, prepared_sites)
+        if cls.can_still_climb(num_sites, prepared_sites):
+            height_bound += 1
+        return cls.get_counter_size(height_bound)
+
+    @classmethod
+    def get_counter_size(cls, height_bound: int) -> int:
+        """Returns how many qubits a counter reaching up to the given height occupies.
+        :param height_bound: Highest height the counter has to hold.
+        :return: Number of counter qubits, none where the family's fixed low bits are all there is to hold."""
+        return (height_bound >> cls.height_shift).bit_length()
+
+    def get_counter_prefix(self, prepared_sites: int) -> list[int]:
+        """Returns the counter qubits that hold every height reachable at the given count of prepared sites.
+        The register is laid out for the site being prepared and only ever shrinks from there, so a step that reaches no
+        further than an earlier or later count works on a prefix of it and leaves the qubits above that prefix at zero.
+        :param prepared_sites: Number of sites already prepared, at the count whose heights are to be held.
+        :return: Counter qubits in little-endian order, empty where no height needs holding."""
+        return self.height_qubits[:self.get_counter_size(self.get_max_height(self.num_sites, prepared_sites))]
+
+    @staticmethod
+    def get_max_height(num_sites: int, prepared_sites: int) -> int:
+        """Returns the highest height the walk can have reached once the given number of sites has been prepared.
+        The walk climbs at most one step per site and has to fall back to zero within the sites that remain.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: Highest height reachable once that many sites have been prepared."""
+        return min(prepared_sites, num_sites - prepared_sites)
+
+    @staticmethod
+    def can_still_climb(num_sites: int, prepared_sites: int) -> bool:
+        """Tells whether the site being prepared can leave the walk higher than it has ever been able to stand.
+        A height has to fall back to zero within the sites that remain, so it can only keep growing while the sites left
+        outnumber the sites prepared.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: True while this site's step can raise the reachable height."""
+        return 2 * (prepared_sites + 1) <= num_sites
+
+    @staticmethod
+    def get_required_carry_size(height_size: int) -> int:
+        """Returns how many clean qubits a step over the given counter has to carry through.
+        A ripple-carry step computes one carry per counter qubit but the last, and each carry needs a qubit of its own.
+        :param height_size: Number of height qubits.
+        :return: Number of carry qubits the chain needs, none for a counter of a single qubit."""
+        return max(height_size - 1, 0)
+
+    @classmethod
+    def get_height_and_carry_qubits(cls, num_sites: int, prepared_sites: int, height_size: int, carry_size: int,
+                                    free_qubits: list[int]) -> tuple[list[int], list[int]]:
+        """Puts the height counter in the register of its own past the data qubits, and its carries in the free room.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :param height_size: Number of height qubits.
+        :param carry_size: Number of carry qubits for height updates.
+        :param free_qubits: Qubits not taken by data or stack.
+        :return: Counter qubits in little-endian order, and the carry qubits their update runs on."""
+        height_base = cls.qubits_per_site * num_sites
+        return [height_base + bit for bit in range(height_size)], free_qubits[:carry_size]
+
+
+class BorrowedCounterLayout(Layout, ABC):
+    """Lays out a target that keeps no register of its own, marking the height in the stack and borrowing the counter.
+    A stack multiplexor costs 2 ** (height + 1) gates where a counter costs O(height), and those gates all land on the
+    few stack qubits and serialize there, so a target with no register of its own is still better off with a counter than
+    without one. It gets one by borrowing the data qubits of the sites not yet written, which still hold zeros, and by
+    marking the same height a second time with a stack sentinel below the colors, which is what lets the counter be
+    handed back before those sites are prepared."""
+
+    @classmethod
+    def get_stack_qubits(cls, num_sites: int, prepared_sites: int) -> list[int]:
+        """Reserves the slot the stack sentinel occupies below the colors.
+        The slot is kept clear of the counter at every site, since the counter is borrowed from the room the stack leaves,
+        but the sentinel itself only moves in once the counter moves out.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: Stack qubits, top slot first, the sentinel slot last."""
+        stack = super().get_stack_qubits(num_sites, prepared_sites)
+        return stack + [stack[-1] - 1]
+
+    @classmethod
+    def get_sentinel_site(cls, num_sites: int) -> int:
+        """Returns the site that plants the stack sentinel, which is the last one to hold the borrowed counter.
+        The sentinel and the counter mark the same height, and only the sentinel outlives the loaned qubits, so it is
+        planted where the counter is handed back rather than carried from the start. That saves every site before it a
+        slot of shifting, which is the widest part of the stack update. A chain no site can borrow on has no such moment
+        and plants the sentinel before the first site instead.
+        :param num_sites: Number of sites in the walk.
+        :return: Index of the planting site, or -1 where the sentinel is planted before the walk starts."""
+        borrowing = [prepared_sites for prepared_sites in range(num_sites - 1) if cls.at(num_sites, prepared_sites).height_qubits]
+        return borrowing[-1] if borrowing else -1
+
+    @classmethod
+    def has_stack_sentinel(cls, num_sites: int, prepared_sites: int) -> bool:
+        """Tells whether the stack the site works on carries the sentinel yet.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :return: True from the site after the planting one onward, since the planting site shifts its stack before it."""
+        return prepared_sites > cls.get_sentinel_site(num_sites)
+
+    @classmethod
+    def get_height_and_carry_qubits(cls, num_sites: int, prepared_sites: int, height_size: int, carry_size: int,
+                                    free_qubits: list[int]) -> tuple[list[int], list[int]]:
+        """Borrows the counter and its carries from the data qubits of the sites not yet written, while they fit there.
+        Taking the lowest free qubits is what lets the counter travel upward as the prepared sites advance, keeping clear
+        of the stack that descends from the other end. The band between the two closes as the walk runs out of sites, and
+        the carry chain is what stops fitting first: where it no longer does the counter is down to a few qubits and steps
+        without carries instead, which buys it several sites more. Only where the counter itself no longer fits does the
+        site read its height off the stack sentinel and borrow nothing.
+        :param num_sites: Number of sites in the walk.
+        :param prepared_sites: Number of sites already prepared.
+        :param height_size: Number of height qubits.
+        :param carry_size: Number of carry qubits for height updates.
+        :param free_qubits: Qubits not taken by data or stack.
+        :return: Counter qubits in little-endian order and the carry qubits their update runs on, the carries empty where
+            only the counter fits and both empty where neither does."""
+        if height_size > len(free_qubits):
+            return [], []
+        if height_size + carry_size > len(free_qubits):
+            return free_qubits[:height_size], []
+        return free_qubits[:height_size], free_qubits[height_size : height_size + carry_size]
+
+
+class MotzkinLayout(Layout):
+    """Lays out a 2-colored Motzkin walk, whose site spends three qubits on an up step, a down step and a color.
+    A Motzkin site may also stand still, which is why up and down need a qubit each: a flat step leaves both clear."""
+    qubits_per_site: ClassVar[int] = 3
+
+
+class MotzkinQubitLayout(BorrowedCounterLayout, MotzkinLayout):
+    """Lays out the ancilla-free Motzkin target, whose three qubits per site keep the counter to within two of the end."""
+
+    @classmethod
+    def get_stack_qubits(cls, num_sites: int, prepared_sites: int) -> list[int]:
+        """Leaves a one-site chain without the sentinel the longer chains carry.
+        :param num_sites: Number of spin-2 sites in the Motzkin chain.
+        :param prepared_sites: Number of sites already prepared.
+        :return: Stack qubits, top slot first, the sentinel slot last, and none at all on a one-site chain."""
+        # A one-site chain never leaves height zero, so it keeps no stack, and no height for a sentinel to mark either.
+        if num_sites == 1:
+            return []
+        return super().get_stack_qubits(num_sites, prepared_sites)
+
+
+class FredkinLayout(Layout):
+    """Lays out a 2-colored Fredkin (Dyck) walk, whose site spends two qubits on its step and a color.
+    A Dyck site always steps, so the step qubit carries the direction outright and there is no down step to place. Always
+    stepping also fixes the height's parity to the site's, which is why the counter here holds half the height: the bit
+    the shift drops is the one the site index already tells."""
+    qubits_per_site: ClassVar[int] = 2
+    height_shift: ClassVar[int] = 1
+
+
+class FredkinQubitLayout(BorrowedCounterLayout, FredkinLayout):
+    """Lays out the ancilla-free Fredkin target, whose two qubits per site leave a band that closes earlier.
+    One qubit less per site than Motzkin is one qubit less per site of room, so the counter is handed back with four
+    sites still to prepare rather than one, and those read their heights off the stack sentinel. Halving the height is
+    what keeps that from costing much: the register is a bit narrower than the height it tracks, which is room the band
+    does not have to hold and a carry the step does not have to make."""
+
+
+class WalkStatePrep(ABC):
+    """Prepares colored walk states through a family- and target-specific template.
+    :var layout_class: Layout the target hands its qubits out through, which each concrete target names for itself."""
+    layout_class: ClassVar[type[Layout]]
+
+    def prepare(self, num_sites: int) -> QuantumCircuit:
+        """Builds the exact preparation circuit of this target, on the qubits its layout asks for.
+        :param num_sites: Number of sites in the walk.
+        :return: Quantum circuit preparing the exact colored walk state."""
+        num_qubits = self.layout_class.qubits_per_site * num_sites + self.get_num_ancillas(num_sites)
+        return self.prepare_template(QuantumCircuit(num_qubits), self.build_completion_counts(num_sites))
+
+    def get_num_ancillas(self, num_sites: int) -> int:
+        """Returns how many qubits the target keeps past the data qubits of the walk.
+        :param num_sites: Number of sites in the walk.
+        :return: Number of ancillary qubits, none unless the target keeps a register of its own."""
+        return 0
+
+    def prepare_template(self, circuit: QuantumCircuit, counts: list[list[int]]) -> QuantumCircuit:
         """Builds a circuit through the common colored-walk preparation flow.
         :param circuit: Target-sized circuit receiving the preparation.
         :param counts: Completion-count table defining the site count and maximum height.
-        :param layout: Qubit lists of every register, keyed by the sites prepared and then by the register name.
         :return: Quantum circuit preparing the requested colored walk state."""
         num_sites = len(counts) - 1
-        self.initialize_registers(circuit, layout)
+        self.initialize_registers(circuit, self.layout_class.at(num_sites, 0))
         for prepared_sites in range(num_sites - 1):
-            self.prepare_site(circuit, counts, prepared_sites, layout)
-        self.finalize_registers(circuit, num_sites, layout)
+            self.prepare_site(circuit, counts, self.layout_class.at(num_sites, prepared_sites))
+        self.finalize_registers(circuit, self.layout_class.at(num_sites, num_sites - 1))
         return circuit
 
-    def initialize_registers(self, circuit: QuantumCircuit, layout: dict[int, dict[str, list[int]]]):
+    def initialize_registers(self, circuit: QuantumCircuit, layout: Layout):
         """Leaves work registers in their zero-initialized state.
         :param circuit: Circuit whose work registers remain zero initialized.
-        :param layout: Qubit lists of every register, keyed by the sites prepared and then by the register name."""
+        :param layout: Layout of the site being prepared."""
 
-    def prepare_site(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int, layout: dict[int, dict[str, list[int]]]):
+    def prepare_site(self, circuit: QuantumCircuit, counts: list[list[int]], layout: Layout):
         """Prepares one site and updates the walk registers.
         :param circuit: Circuit receiving the site preparation.
         :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :param layout: Qubit lists of every register, keyed by the sites prepared and then by the register name."""
-        self.prepare_directions(circuit, counts, prepared_sites, layout)
-        self.prepare_color(circuit, prepared_sites)
-        self.update_registers(circuit, counts, prepared_sites, layout)
+        :param layout: Layout of the site being prepared."""
+        self.prepare_directions(circuit, counts, layout)
+        self.prepare_color(circuit, layout)
+        self.update_registers(circuit, layout)
 
     @abstractmethod
-    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int):
+    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], layout: Layout):
         """Prepares family-specific direction degrees of freedom for one site.
         :param circuit: Circuit receiving the direction preparation.
         :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
+        :param layout: Layout of the site being prepared."""
 
     @abstractmethod
-    def prepare_color(self, circuit: QuantumCircuit, prepared_sites: int):
+    def prepare_color(self, circuit: QuantumCircuit, layout: Layout):
         """Prepares family-specific color degrees of freedom for one site.
         :param circuit: Circuit receiving the color preparation.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
+        :param layout: Layout of the site being prepared."""
 
     @abstractmethod
-    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int):
+    def update_registers(self, circuit: QuantumCircuit, layout: Layout):
         """Updates family-specific height and color-stack registers.
         :param circuit: Circuit receiving the register update.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
+        :param layout: Layout of the site being prepared."""
 
     @abstractmethod
-    def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
+    def finalize_registers(self, circuit: QuantumCircuit, layout: Layout):
         """Finalizes the last site and cleans family-specific work registers.
         :param circuit: Circuit receiving the final operations.
-        :param num_sites: Number of sites in the walk."""
+        :param num_sites: Number of sites in the walk.
+        :param layout: Layout of the site being prepared."""
 
     @staticmethod
     def prepare_walk_state_info(circuit: QuantumCircuit, target_indices: list[int] = None) -> dict[str, int | float]:
@@ -134,49 +374,7 @@ class WalkStatePrep(ABC):
 
 
 class TwoColorPrep(WalkStatePrep, ABC):
-    """Provides the two-color primitives shared by both walk families: the color-stack qubit layout and the up-step angle."""
-
-    def get_stack_qubits(self, qubits_per_site: int, num_sites: int, prepared_sites: int) -> list[int]:
-        """Returns the color-stack qubits that hold something once the given number of sites has been prepared.
-        Index 0 is the stack top, held in the last data qubit; deeper slots run downward in qubit index. At height h the
-        colors fill stack indices 0 to h - 1, so the window spans every index the height reachable by then can fill.
-        :param qubits_per_site: Number of qubits encoding one site.
-        :param num_sites: Number of sites in the walk.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :return: Stack qubits from the top down, one for every index the stack can fill by then."""
-        return [qubits_per_site * num_sites - 1 - stack_index for stack_index in range(self.get_max_height(num_sites, prepared_sites))]
-
-    def get_height_qubits(self, qubits_per_site: int, num_sites: int, prepared_sites: int) -> list[int]:
-        """Returns the binary height-counter qubits holding the height once the given number of sites has been prepared.
-        The counter lives in a register of its own past the data qubits, so only its width depends on the count, through
-        the largest height reachable by then.
-        :param qubits_per_site: Number of qubits encoding one site.
-        :param num_sites: Number of sites in the walk.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :return: Counter qubits in little-endian order, empty while only height zero is reachable."""
-        register_base = qubits_per_site * num_sites
-        return list(range(register_base, register_base + self.get_max_height(num_sites, prepared_sites).bit_length()))
-
-    def get_borrowable_qubits(self, qubits_per_site: int, num_sites: int, prepared_sites: int) -> list[int]:
-        """Returns the data qubits that stay zero once the given number of sites has been prepared, and so are free for
-        the next site to borrow. The band starts above every site prepared by then and above the next one too, since that
-        one is about to be written, and stops below the deeper of the stack standing there and the one it leaves behind.
-        :param qubits_per_site: Number of qubits encoding one site.
-        :param num_sites: Number of sites in the walk.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :return: Borrowable qubits in ascending order, from just above the prepared sites to just below the stack."""
-        deepest_stack_qubit = max(self.get_stack_qubits(qubits_per_site, num_sites, prepared_sites),
-                                  self.get_stack_qubits(qubits_per_site, num_sites, prepared_sites + 1), key=len)[-1]
-        return list(range(qubits_per_site * (prepared_sites + 1), deepest_stack_qubit))
-
-    def get_max_height(self, num_sites: int, prepared_sites: int) -> int:
-        """Returns the highest height the walk can have reached once the given number of sites has been prepared.
-        The walk climbs at most one step per site, so the height cannot exceed the sites prepared so far, and it has to
-        fall back to zero within the sites that remain, so it cannot exceed those either.
-        :param num_sites: Number of sites in the walk.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :return: Highest height reachable once that many sites have been prepared."""
-        return min(prepared_sites, num_sites - prepared_sites)
+    """Provides the up-step angle shared by both walk families."""
 
     @staticmethod
     def up_step_angle(counts: list[list[int]], sites_left: int, height: int) -> float:
@@ -190,33 +388,110 @@ class TwoColorPrep(WalkStatePrep, ABC):
         return 2 * np.arcsin(np.sqrt(2 * counts[sites_left - 1][height + 1] / counts[sites_left][height]))
 
 
+class BorrowedCounterPrep(WalkStatePrep, ABC):
+    """Prepares a walk state on its data qubits alone, borrowing the height counter of its ancillary sibling.
+    Reading a height out of the packed color stack costs a multiplexor over the whole stack window, which widens with the
+    chain. A target with no register of its own avoids that by borrowing the binary counter of its family from the data
+    qubits of the sites not yet prepared, which are still zero. The counter travels upward as those sites are written,
+    and where the band it travels in closes it is returned to zero against the stack sentinel, leaving the sites past
+    that to read their heights off the stack. Each family supplies the counter's own update, its stack update and the
+    rotations either register drives; what is shared here is the borrowing itself."""
+
+    def initialize_registers(self, circuit: QuantumCircuit, layout: Layout):
+        """Plants the stack sentinel at height zero on a chain that never borrows the counter.
+        Every other chain plants it at the site that hands the counter back, which is what keeps the sites before that
+        from shifting a slot they have nothing in yet.
+        :param circuit: Circuit receiving the initialization.
+        :param layout: Layout of the site being prepared."""
+        # A one-site Motzkin chain never leaves height zero, so it keeps no stack and needs no sentinel to mark it.
+        if layout.stack_qubits and self.layout_class.get_sentinel_site(layout.num_sites) < 0:
+            circuit.x(layout.stack_qubits[0])
+
+    def prepare_site(self, circuit: QuantumCircuit, counts: list[list[int]], layout: Layout):
+        """Carries the borrowed counter into the slots this site lends it, then prepares the site.
+        The counter arrives wide enough for every step the site takes, so from here on the site is prepared exactly as the
+        ancilla targets prepare theirs. The first site has nothing to carry, since no height is reachable before it.
+        :param circuit: Circuit receiving the site preparation.
+        :param counts: Completion-count table indexed by remaining sites and current height.
+        :param layout: Layout of the site being prepared."""
+        if layout.prepared_sites > 0 and layout.height_qubits:
+            # Each qubit moves onto the clean slot one site higher, which costs two CX rather than a full swap because the
+            # destination is known to be zero. Highest first, so a move never lands on a slot still waiting to be carried.
+            previous_qubits = self.layout_class.at(layout.num_sites, layout.prepared_sites - 1).height_qubits
+            for source, target in reversed(list(zip(previous_qubits, layout.height_qubits))):
+                circuit.cx(source, target)
+                circuit.cx(target, source)
+        super().prepare_site(circuit, counts, layout)
+
+    def update_registers(self, circuit: QuantumCircuit, layout: Layout):
+        """Updates the borrowed counter where the site holds one and the stack always, then hands the counter back at the
+        last site the layout lends it to, planting the sentinel it is cleared against on the way out.
+        :param circuit: Circuit receiving the register update.
+        :param layout: Layout of the site being prepared."""
+        if layout.height_qubits:
+            self.update_height(circuit, layout)
+        self.update_stack(circuit, layout)
+        if layout.prepared_sites == self.layout_class.get_sentinel_site(layout.num_sites):
+            self.plant_stack_sentinel(circuit, layout)
+            self.clear_borrowed_height(circuit, layout)
+
+    @abstractmethod
+    def update_stack(self, circuit: QuantumCircuit, layout: Layout):
+        """Applies the stack update of this target, over the colors alone until the sentinel joins them.
+        :param circuit: Circuit receiving the stack update.
+        :param layout: Layout of the site being prepared."""
+
+    def plant_stack_sentinel(self, circuit: QuantumCircuit, layout: Layout):
+        """Marks the height the counter holds in the stack slot just above the colors.
+        Nothing has ever been written above the colors, so whatever height the walk stands at, the slot the sentinel
+        belongs in is clean. Writing it from the counter costs one gate per value the counter can hold and leaves the two
+        registers holding that height twice over, which is what the teardown needs to clear one against the other.
+        :param circuit: Circuit receiving the sentinel.
+        :param layout: Layout of the site being prepared."""
+        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        counter = layout.get_counter_prefix(layout.prepared_sites + 1)
+        # The bits the counter leaves out are the ones the family fixes, and the site index is what they come back from.
+        fixed_bits = (layout.prepared_sites + 1) & ((1 << layout.height_shift) - 1)
+        for value in range((max_height >> layout.height_shift) + 1):
+            height = value << layout.height_shift | fixed_bits
+            if height <= max_height:
+                circuit.append(XGate().control(len(counter), ctrl_state=value), counter + [layout.stack_qubits[height]])
+
+    def clear_borrowed_height(self, circuit: QuantumCircuit, layout: Layout):
+        """Returns the borrowed counter to zero, releasing the loaned qubits to be prepared as ordinary sites.
+        The counter and the stack sentinel hold the same height twice over, so the stack can XOR that height back out of
+        the counter. What the stack answers cheaply is not where the sentinel stands, which no single qubit tells, but
+        whether it stands at or above a given slot: every slot past the sentinel is zero, so the height reaches a slot
+        exactly when the slots from there up are not all zero, which is one control pattern over the stack and needs no
+        room of its own. A counter qubit holds the parity of the height divided by its place value, which counts the
+        multiples of that place value the height reaches, so one such pattern per multiple clears the qubit. A family that
+        fixes the lowest height bits keeps none of them in the counter, which lifts every place value and leaves the
+        teardown that many fewer patterns to lay down.
+        :param circuit: Circuit receiving the counter teardown.
+        :param layout: Layout of the site being prepared."""
+        # The teardown runs after this site's update, so the sentinel has settled into the stack this site leaves behind.
+        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        stack_window = layout.stack_qubits[:max_height + 1]
+        for bit, height_qubit in enumerate(layout.height_qubits):
+            place = bit + layout.height_shift
+            thresholds = [multiple << place for multiple in range(1, (max_height >> place) + 1)]
+            # A pattern of zeros fires below its slot rather than at or above it, flipping the qubit once for every slot
+            # the height does not reach, which is the complement of what it should count and an odd count has to undo.
+            if len(thresholds) % 2:
+                circuit.x(height_qubit)
+            for threshold in thresholds:
+                circuit.append(XGate().control(max_height + 1 - threshold, ctrl_state=0), stack_window[threshold:] + [height_qubit])
+
+
 class ColoredMotzkinPrep(TwoColorPrep, ABC):
     """Prepares 2-colored Motzkin states through a target-specific template."""
 
-    def prepare_color(self, circuit: QuantumCircuit, prepared_sites: int):
+    def prepare_color(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Prepares the binary color qubit for a Motzkin up step.
         :param circuit: Circuit receiving the color preparation.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
-        circuit.ch(self.get_up_qubit(prepared_sites), self.get_color_qubit(prepared_sites))
-
-    def get_up_qubit(self, site: int) -> int:
-        """Returns the data qubit that marks an up step at the given site.
-        :param site: Index of the site the qubit belongs to.
-        :return: Index of the up-step qubit."""
-        return 3 * site
-
-    def get_down_qubit(self, site: int) -> int:
-        """Returns the data qubit that marks a down step at the given site.
-        A Motzkin site may also stand still, so up and down need a qubit each and a flat step leaves both clear.
-        :param site: Index of the site the qubit belongs to.
-        :return: Index of the down-step qubit."""
-        return 3 * site + 1
-
-    def get_color_qubit(self, site: int) -> int:
-        """Returns the data qubit holding the color of the step taken at the given site.
-        :param site: Index of the site the qubit belongs to.
-        :return: Index of the color qubit."""
-        return 3 * site + 2
+        :param layout: Layout of the site being prepared."""
+        up_qubit, _, color_qubit = layout.site_qubits
+        circuit.ch(up_qubit, color_qubit)
 
     @staticmethod
     def target_indices(num_sites: int) -> list[int]:
@@ -276,221 +551,165 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
         total = counts[sites_left - 1][height] + counts[sites_left - 1][height - 1]
         return 2 * np.arcsin(np.sqrt(counts[sites_left - 1][height - 1] / total))
 
-    def apply_height_rotations(self, circuit: QuantumCircuit, prepared_sites: int, height_qubits: list[int], up_angles: ndarray[float],
-                               down_angles: ndarray[float]):
+    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], layout: MotzkinLayout):
+        """Builds reachable-height angle tables and delegates their target-specific synthesis.
+        :param circuit: Circuit receiving the direction preparation.
+        :param counts: Completion-count table indexed by remaining sites and current height.
+        :param layout: Layout of the site being prepared."""
+        current_max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        sites_left = layout.num_sites - layout.prepared_sites
+        up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
+        down_angles = np.array([self.down_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
+        self.apply_height_rotations(circuit, up_angles, down_angles, layout)
+
+    def apply_height_rotations(self, circuit: QuantumCircuit, up_angles: ndarray[float], down_angles: ndarray[float],
+                               layout: MotzkinLayout):
         """Synthesizes branch rotations controlled by a binary height register, conditioning the down step on a half-angle CX sandwich.
         :param circuit: Circuit receiving the rotations.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :param height_qubits: Counter qubits holding the height this site starts from.
         :param up_angles: Up-step angles indexed by each reachable height.
-        :param down_angles: Conditional down-step angles indexed by each reachable height."""
-        apply_uniformly_controlled_ry_prefix(circuit, up_angles, height_qubits, self.get_up_qubit(prepared_sites))
+        :param down_angles: Conditional down-step angles indexed by each reachable height.
+        :param layout: Layout of the site being prepared."""
+        up_qubit, down_qubit, _ = layout.site_qubits
+        height_qubits = layout.get_counter_prefix(layout.prepared_sites)
+        apply_uniformly_controlled_ry_prefix(circuit, up_angles, height_qubits, up_qubit)
         if down_angles.size <= 1:
             return
         half_down_angles = down_angles / 2
-        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, height_qubits, self.get_down_qubit(prepared_sites))
-        circuit.cx(self.get_up_qubit(prepared_sites), self.get_down_qubit(prepared_sites))
-        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, height_qubits, self.get_down_qubit(prepared_sites))
-        circuit.cx(self.get_up_qubit(prepared_sites), self.get_down_qubit(prepared_sites))
+        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, height_qubits, down_qubit)
+        circuit.cx(up_qubit, down_qubit)
+        apply_uniformly_controlled_ry_prefix(circuit, half_down_angles, height_qubits, down_qubit)
+        circuit.cx(up_qubit, down_qubit)
 
-    def update_binary_height(self, circuit: QuantumCircuit, prepared_sites: int, height_qubits: list[int], borrowed_ancillas: list[int]):
-        """Updates a binary height counter by +1 on up and -1 on down.
+    def update_height(self, circuit: QuantumCircuit, layout: MotzkinLayout):
+        """Updates the binary height counter by +1 on an up step and -1 on a down step.
+        One carry chain serves both directions: complementing the counter around an increment turns it into a decrement,
+        so the bits are complemented on a down step, incremented if either step was taken, and complemented back.
         :param circuit: Circuit receiving the counter update.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :param height_qubits: Counter qubits wide enough for the height this site starts from and the one it leaves.
-        :param borrowed_ancillas: Clean temporary qubits available for carry computation."""
+        :param layout: Layout of the site being prepared."""
+        up_qubit, down_qubit, _ = layout.site_qubits
+        height_qubits = layout.height_qubits
         for qubit in height_qubits:
-            circuit.cx(self.get_down_qubit(prepared_sites), qubit)
-        circuit.cx(self.get_up_qubit(prepared_sites), self.get_down_qubit(prepared_sites))
-        controlled_counter_step(circuit, self.get_down_qubit(prepared_sites), height_qubits, borrowed_ancillas)
-        circuit.cx(self.get_up_qubit(prepared_sites), self.get_down_qubit(prepared_sites))
+            circuit.cx(down_qubit, qubit)
+        circuit.cx(up_qubit, down_qubit)
+        controlled_counter_step(circuit, down_qubit, height_qubits, layout.carry_qubits)
+        circuit.cx(up_qubit, down_qubit)
         for qubit in height_qubits:
-            circuit.cx(self.get_down_qubit(prepared_sites), qubit)
+            circuit.cx(down_qubit, qubit)
 
 
 class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
     """Shares the binary height-counter and branch-rotation implementations used by ancillary preparations."""
+    layout_class: ClassVar[type[Layout]] = MotzkinLayout
 
-    def prepare(self, num_sites: int) -> QuantumCircuit:
-        """Builds an exact circuit through the common binary-height preparation flow.
+    def get_num_ancillas(self, num_sites: int) -> int:
+        """Returns the width of the height-counter register this target keeps of its own.
+        The counter holds the highest height the chain can reach, which is half its length.
         :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :return: Quantum circuit preparing the exact colored Motzkin state."""
-        counts = self.build_completion_counts(num_sites)
-        circuit = QuantumCircuit(3 * num_sites + (num_sites // 2).bit_length())
-        return super().prepare_template(circuit, counts)
+        :return: Number of ancillary qubits the counter occupies."""
+        return (num_sites // 2).bit_length()
 
-    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int):
-        """Builds reachable-height angle tables and delegates their target-specific synthesis.
-        :param circuit: Circuit receiving the direction preparation.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
-        num_sites = len(counts) - 1
-        current_max_height = self.get_max_height(num_sites, prepared_sites)
-        height_qubits = self.get_height_qubits(3, num_sites, prepared_sites)
-        sites_left = num_sites - prepared_sites
-        up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
-        down_angles = np.array([self.down_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
-        self.apply_height_rotations(circuit, prepared_sites, height_qubits, up_angles, down_angles)
-
-    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int):
+    def update_registers(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Updates the binary height counter and target-specific color stack.
         :param circuit: Circuit receiving the register update.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
-        num_sites = len(counts) - 1
-        self.update_height(circuit, num_sites, prepared_sites)
-        self.update_stack(circuit, num_sites, prepared_sites)
-
-    def update_height(self, circuit: QuantumCircuit, num_sites: int, prepared_sites: int):
-        """Applies the shared bidirectional binary-counter update.
-        :param circuit: Circuit receiving the height update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
-        # The step runs on whichever is wider: the counter holding the height this site starts from, or the one it leaves.
-        height_qubits = max(self.get_height_qubits(3, num_sites, prepared_sites), self.get_height_qubits(3, num_sites, prepared_sites + 1), key=len)
-        self.update_binary_height(circuit, prepared_sites, height_qubits, self.get_borrowable_qubits(3, num_sites, prepared_sites))
+        :param layout: Layout of the site being prepared."""
+        self.update_height(circuit, layout)
+        self.update_stack(circuit, layout)
 
     @abstractmethod
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, prepared_sites: int):
+    def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Applies the target-specific color-stack update for one site.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
+        :param layout: Layout of the site being prepared."""
 
-    def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
+    def finalize_registers(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Writes the final forced down step and returns the height counter to zero.
         :param circuit: Circuit receiving the final operations.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain."""
+        :param layout: Layout of the site being prepared."""
         # A one-site chain never leaves height zero, so it carries no counter, nothing to do.
-        if num_sites == 1:
+        if layout.num_sites == 1:
             return
         # Otherwise, one site is left, so the counter is down to the single bit.
-        height_qubit = self.get_height_qubits(3, num_sites, num_sites - 1)[0]
-        circuit.cx(height_qubit, self.get_down_qubit(num_sites - 1))
-        circuit.cx(self.get_down_qubit(num_sites - 1), height_qubit)
+        height_qubit, down_qubit = layout.height_qubits[0], layout.site_qubits[1]
+        circuit.cx(height_qubit, down_qubit)
+        circuit.cx(down_qubit, height_qubit)
 
 
-class MotzkinQubitPrep(ColoredMotzkinPrep):
-    """Prepares colored Motzkin states with no ancillary qubits.
-    Reading a height out of the packed color stack costs a multiplexor over the whole stack window, which widens with the
-    chain. This target avoids that by keeping the same binary height counter as MotzkinAncillaPrep, borrowed from the
-    data qubits of the sites not yet prepared, which are still zero. The counter is only as
-    wide as the current height bound, narrow at both ends of the chain and logarithmic in the middle, so it keeps fitting
-    into the free band long after a full-width register would not. Once the band finally closes, near the end of the
-    chain, the counter is returned to zero against the stack sentinel and the last few sites read the height from the
-    stack, where the window is short enough for the multiplexor to be cheap."""
+class MotzkinQubitPrep(BorrowedCounterPrep, ColoredMotzkinPrep):
+    """Prepares colored Motzkin states with no ancillary qubits, on the counter MotzkinAncillaPrep keeps a register for.
+    Three qubits per site leave room enough that the band closes only two sites from the end, where the counter writes
+    the height it holds into the stack as a sentinel and is cleared against it, leaving the single site before the forced
+    last step to read its height off the stack."""
+    layout_class: ClassVar[type[Layout]] = MotzkinQubitLayout
 
-    def get_stack_qubits(self, qubits_per_site: int, num_sites: int, prepared_sites: int) -> list[int]:
-        """Adds the slot the sentinel occupies below the colors.
-        This target has no counter to read the height from, so it marks the height with a sentinel sitting one index
-        past the colors, which extends the stack by exactly one slot at every site.
-        :param qubits_per_site: Number of qubits encoding one site.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step.
-        :return: Stack qubits from the top down, one for every index a color or the sentinel can occupy."""
-        # No need in stack, reuse parent implementation
-        if num_sites == 1:
-            return super().get_stack_qubits(qubits_per_site, num_sites, prepared_sites)
-
-        # Empty parent stack, so we request the next site's stack, which becomes this site's sentinel.
-        if prepared_sites == 0:
-            return super().get_stack_qubits(qubits_per_site, num_sites, prepared_sites + 1)
-
-        stack_qubits = super().get_stack_qubits(qubits_per_site, num_sites, prepared_sites)
-        return stack_qubits + [stack_qubits[-1] - 1]
-
-    def prepare(self, num_sites: int) -> QuantumCircuit:
-        """Builds a qubit-optimized exact circuit on exactly three qubits per site.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :return: Quantum circuit preparing the exact colored Motzkin state."""
-        qc = QuantumCircuit(3 * num_sites)
-        return super().prepare_template(qc, self.build_completion_counts(num_sites))
-
-    def initialize_registers(self, circuit: QuantumCircuit):
-        """Initializes the stack sentinel representing height zero.
-        :param circuit: Circuit receiving the initialization."""
-        num_sites = circuit.num_qubits // 3
-        # A one-site chain never leaves height zero, so it keeps no stack and needs no sentinel to mark that height.
-        if num_sites == 1:
-            return
-        circuit.x(self.get_stack_qubits(3, num_sites, 0)[0])
-
-    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], prepared_sites: int):
+    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], layout: MotzkinLayout):
         """Prepares branch amplitudes from the borrowed height counter, or from the sentinel stack once the counter is gone.
         :param circuit: Circuit receiving the direction preparation.
         :param counts: Completion-count table indexed by remaining sites and current height.
-        :param prepared_sites: Number of sites already prepared, which is zero before the walk has taken any step."""
-        num_sites = len(counts) - 1
-        current_max_height = min(site, num_sites - site)
-        num_state_qubits = 3 * num_sites
-        sites_left = num_sites - site
-        stack_window = [num_state_qubits - 1 - stack_index for stack_index in range(current_max_height + 1)]
-        has_borrow_room = num_state_qubits - 2 - 2 * current_max_height >= 3 * (site + 1)
-        if has_borrow_room and current_max_height >= 6:
-            no_bits_above = [num_state_qubits - 2 - current_max_height - stack_index for stack_index in range(current_max_height + 1)]
-            circuit.x(no_bits_above[current_max_height])
-            for height in range(current_max_height - 1, -1, -1):
-                circuit.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[height + 1], stack_window[height + 1], no_bits_above[height]])
-            for height in range(current_max_height + 1):
-                angles = np.zeros(4)
-                angles[3] = self.up_step_angle(counts, sites_left, height)
-                apply_uniformly_controlled_ry_full(circuit, angles, [stack_window[height], no_bits_above[height]], 3 * site)
-            for height in range(1, current_max_height + 1):
-                angles = np.zeros(8)
-                angles[3] = self.down_step_angle(counts, sites_left, height)
-                apply_uniformly_controlled_ry_full(circuit, angles, [stack_window[height], no_bits_above[height], 3 * site], 3 * site + 1)
-            for height in range(current_max_height):
-                circuit.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[height + 1], stack_window[height + 1], no_bits_above[height]])
-            circuit.x(no_bits_above[current_max_height])
+        :param layout: Layout of the site being prepared."""
+        if not self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites):
+            super().prepare_directions(circuit, counts, layout)
             return
+        sites_left = layout.num_sites - layout.prepared_sites
+        current_max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        up_qubit, down_qubit, _ = layout.site_qubits
+        stack_window = layout.stack_qubits[:current_max_height + 1]
+        up_angles = np.zeros(2 ** len(stack_window))
+        down_angles = np.zeros(2 ** (len(stack_window) + 1))
+        # The angles see the height alone, which the sentinel encodes as the index of the leading 1, so every stack
+        # value in [2 ** height, 2 ** (height + 1)) shares one angle. The down table leaves its upper half, where
+        # the up qubit is set, at zero, since a down step is conditioned on no up step being taken.
+        for height in range(current_max_height + 1):
+            up_angles[2 ** height : 2 ** (height + 1)] = self.up_step_angle(counts, sites_left, height)
+            down_angles[2 ** height : 2 ** (height + 1)] = self.down_step_angle(counts, sites_left, height)
+        apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, up_qubit)
+        apply_uniformly_controlled_ry_full(circuit, down_angles, stack_window + [up_qubit], down_qubit)
 
-        up_angles = np.zeros(2 ** (current_max_height + 1))
-        for stack_value in range(1, up_angles.size):
-            up_angles[stack_value] = self.up_step_angle(counts, sites_left, stack_value.bit_length() - 1)
-        apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, 3 * site)
-        down_angles = np.zeros(2 ** (current_max_height + 2))
-        for stack_value in range(1, up_angles.size):
-            down_angles[stack_value] = self.down_step_angle(counts, sites_left, stack_value.bit_length() - 1)
-        apply_uniformly_controlled_ry_full(circuit, down_angles, stack_window + [3 * site], 3 * site + 1)
-
-    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
-        """Updates the sentinel stack, this target's only register, with exact controlled shifts.
+    def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
+        """Pushes or pops one color with exact controlled shifts, carrying the sentinel once it has joined the colors.
+        A push shifts the window one slot deeper and writes the color on top, and a pop shifts it back; the window a push
+        reaches is one slot deeper than the one a pop starts from, and the sentinel widens both by another once planted.
         :param circuit: Circuit receiving the stack update.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        num_state_qubits = 3 * num_sites
-        current_max_height = min(site, num_sites - site)
-        max_prepush_stack_top = min(site, num_sites - site - 2)
-        for stack_index in range(max_prepush_stack_top, -1, -1):
-            circuit.cswap(3 * site, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
-        circuit.ccx(3 * site, 3 * site + 2, num_state_qubits - 1)
-        if current_max_height >= 1:
-            circuit.ccx(3 * site + 1, num_state_qubits - 1, 3 * site + 2)
-            circuit.ccx(3 * site + 1, 3 * site + 2, num_state_qubits - 1)
-            for stack_index in range(current_max_height):
-                circuit.cswap(3 * site + 1, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
+        :param layout: Layout of the site being prepared."""
+        up_qubit, down_qubit, color_qubit = layout.site_qubits
+        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        left_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        sentinel_slot = self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites)
+        popped_stack = layout.stack_qubits[:max_height + sentinel_slot]
+        pushed_stack = layout.stack_qubits[:left_height + sentinel_slot]
+        for stack_index in range(len(pushed_stack) - 2, -1, -1):
+            circuit.cswap(up_qubit, pushed_stack[stack_index], pushed_stack[stack_index + 1])
+        circuit.ccx(up_qubit, color_qubit, pushed_stack[0])
+        if max_height:
+            circuit.ccx(down_qubit, popped_stack[0], color_qubit)
+            circuit.ccx(down_qubit, color_qubit, popped_stack[0])
+            for stack_index in range(len(popped_stack) - 1):
+                circuit.cswap(down_qubit, popped_stack[stack_index], popped_stack[stack_index + 1])
 
-    def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
+    def finalize_registers(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Converts the final sentinel encoding into the forced last site.
         :param circuit: Circuit receiving the final operations.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain."""
-        circuit.x(3 * num_sites - 2)
-        circuit.cx(3 * num_sites - 2, 3 * num_sites - 1)
-        circuit.x(3 * num_sites - 2)
+        :param layout: Layout of the site being prepared."""
+        # A one-site chain planted no sentinel, and its lone flat step is what the zeroed data qubits already encode.
+        if layout.num_sites == 1:
+            return
+        _, down_qubit, color_qubit = layout.site_qubits
+        circuit.x(down_qubit)
+        circuit.cx(down_qubit, color_qubit)
+        circuit.x(down_qubit)
 
 
 class MotzkinCXPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing CX count."""
 
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Pushes or pops one color with CX-efficient relative-phase gates.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param site: Index of the site being prepared."""
-        stack_qubits, site_max_height, site_max_increasable_height = self.get_stack_qubits(3, num_sites, site)
-        self.push_color_stack(circuit, 3 * site, 3 * site + 2, stack_qubits[:site_max_increasable_height + 1])
-        self.pop_color_stack(circuit, 3 * site + 1, 3 * site + 2, stack_qubits[:site_max_height])
+        :param layout: Layout of the site being prepared."""
+        up_qubit, down_qubit, color_qubit = layout.site_qubits
+        left_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        self.push_color_stack(circuit, up_qubit, color_qubit, layout.stack_qubits[:left_height])
+        self.pop_color_stack(circuit, down_qubit, color_qubit,
+                             layout.stack_qubits[:layout.get_max_height(layout.num_sites, layout.prepared_sites)])
 
     def push_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
         """Pushes a binary color onto a packed stack through relative-phase gates.
@@ -518,32 +737,79 @@ class MotzkinCXPrep(MotzkinAncillaPrep):
 class MotzkinDepthPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing circuit depth."""
 
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Applies merged reversal layers for both possible stack directions.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of spin-2 sites in the Motzkin chain.
-        :param site: Index of the site being prepared."""
-        stack_qubits = self.get_stack_qubits(3, num_sites, site)[0]
+        :param layout: Layout of the site being prepared."""
+        up_qubit, down_qubit, color_qubit = layout.site_qubits
+        # One reversal serves push and pop alike, so it runs over every slot either direction touches.
+        stack_qubits = layout.stack_qubits
         # Reversing the stack serves push and pop alike, so it runs once controlled on the site taking any step.
-        circuit.cx(3 * site, 3 * site + 1)
-        apply_controlled_reversal(circuit, 3 * site + 1, stack_qubits)
-        circuit.cx(3 * site, 3 * site + 1)
+        circuit.cx(up_qubit, down_qubit)
+        apply_controlled_reversal(circuit, down_qubit, stack_qubits)
+        circuit.cx(up_qubit, down_qubit)
         # Reversing the stack without its top completes the push.
-        apply_controlled_reversal(circuit, 3 * site, stack_qubits[1:])
+        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
         # Reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, 3 * site + 1, [3 * site + 2] + stack_qubits)
+        apply_controlled_reversal(circuit, down_qubit, [color_qubit] + stack_qubits)
         # Writes color to the stack if up step
-        circuit.ccx(3 * site, 3 * site + 2, 3 * num_sites - 1)
+        circuit.ccx(up_qubit, color_qubit, stack_qubits[0])
 
 
 class ColoredFredkinPrep(TwoColorPrep, ABC):
     """Prepares 2-colored Fredkin (Dyck) states through a target-specific template."""
 
-    def prepare_color(self, circuit: QuantumCircuit, site: int):
+    def prepare(self, num_sites: int) -> QuantumCircuit:
+        """Builds the exact preparation circuit of a Dyck chain, whose length has to be even.
+        A Dyck site always steps, so a walk that ends where it started takes as many down steps as up ones.
+        :param num_sites: Even number of sites in the Fredkin chain.
+        :return: Quantum circuit preparing the exact colored Fredkin state."""
+        assert num_sites >= 2 and num_sites % 2 == 0, "Fredkin words exist only for even num_sites"
+        return super().prepare(num_sites)
+
+    def prepare_color(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Prepares the binary color qubit for a Fredkin up step.
         :param circuit: Circuit receiving the color preparation.
-        :param site: Index of the Fredkin site being prepared."""
-        circuit.ch(2 * site, 2 * site + 1)
+        :param layout: Layout of the site being prepared."""
+        up_qubit, color_qubit = layout.site_qubits
+        circuit.ch(up_qubit, color_qubit)
+
+    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], layout: FredkinLayout):
+        """Builds the reachable up-step angle table and delegates its target-specific synthesis.
+        :param circuit: Circuit receiving the direction preparation.
+        :param counts: Completion-count table indexed by remaining sites and current height.
+        :param layout: Layout of the site being prepared."""
+        current_max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        sites_left = layout.num_sites - layout.prepared_sites
+        up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
+        self.apply_height_rotations(circuit, up_angles, layout)
+
+    def apply_height_rotations(self, circuit: QuantumCircuit, up_angles: ndarray[float],
+                               layout: FredkinLayout):
+        """Synthesizes the up-step rotation with a prefix multiplexor over the parity-strided reachable heights.
+        The heights the site can stand at are those of its own parity, so every second angle of the table is dead and the
+        counter that selects between the live ones is exactly the half height it holds.
+        :param circuit: Circuit receiving the rotation.
+        :param up_angles: Up-step angles indexed by each reachable height.
+        :param layout: Layout of the site being prepared."""
+        standing_height = layout.get_counter_prefix(layout.prepared_sites)
+        apply_uniformly_controlled_ry_prefix(circuit, up_angles[layout.prepared_sites % 2::2], standing_height, layout.site_qubits[0])
+
+    def update_height(self, circuit: QuantumCircuit, layout: FredkinLayout):
+        """Steps the half-height counter, which one of the two directions leaves alone at any given site.
+        Halving the height halves the step as well: from an even height an up step lands on an odd one and leaves the half
+        height untouched, where a down step takes it down one, and from an odd height it is the other way round. The site
+        index says which case this is, so one conditional step per site does what a full-height counter needs two for.
+        :param circuit: Circuit receiving the height update.
+        :param layout: Layout of the site being prepared."""
+        up_qubit, _ = layout.site_qubits
+        if layout.prepared_sites % 2:
+            controlled_counter_step(circuit, up_qubit, layout.get_counter_prefix(layout.prepared_sites + 1), layout.carry_qubits, 1)
+            return
+        # A walk standing at height zero has no down step to take, so the decrement cannot run the counter below zero.
+        circuit.x(up_qubit)
+        controlled_counter_step(circuit, up_qubit, layout.get_counter_prefix(layout.prepared_sites), layout.carry_qubits, -1)
+        circuit.x(up_qubit)
 
     @staticmethod
     def build_completion_counts(num_sites: int) -> list[list[int]]:
@@ -595,156 +861,106 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
     """Prepares an exact colored Fredkin state with a binary height counter, minimizing CX and depth together.
     A Dyck walk steps at every site, so the merged-reversal stack and prefix multiplexor are simultaneously CX- and
     depth-optimal; the cx and depth targets therefore coincide and both resolve to this class."""
+    layout_class: ClassVar[type[Layout]] = FredkinLayout
 
-    def prepare(self, num_sites: int) -> QuantumCircuit:
-        """Builds an exact circuit through the common binary-height preparation flow.
+    def get_num_ancillas(self, num_sites: int) -> int:
+        """Returns the width of the height-counter register this target keeps of its own.
+        The register is widest at the middle of the chain, where the reachable height is, and holds half of that height
+        because the other half is the site index's parity.
         :param num_sites: Even number of sites in the Fredkin chain.
-        :return: Quantum circuit preparing the exact colored Fredkin state."""
-        assert num_sites >= 2 and num_sites % 2 == 0, "Fredkin words exist only for even num_sites"
-        counts = self.build_completion_counts(num_sites)
-        circuit = QuantumCircuit(2 * num_sites + max(1, (num_sites // 2).bit_length()))
-        return super().prepare_template(circuit, counts)
+        :return: Number of ancillary qubits the counter occupies."""
+        return self.layout_class.get_required_height_size(num_sites, num_sites // 2)
 
-    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
-        """Builds the reachable up-step angle table and delegates its target-specific synthesis.
-        :param circuit: Circuit receiving the direction preparation.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        current_max_height = min(site, num_sites - site)
-        active_height_qubits = list(range(2 * num_sites, 2 * num_sites + current_max_height.bit_length()))
-        sites_left = num_sites - site
-        up_angles = np.array([self.up_step_angle(counts, sites_left, height) for height in range(current_max_height + 1)])
-        self.apply_height_rotations(circuit, site, active_height_qubits, up_angles)
-
-    def apply_height_rotations(self, circuit: QuantumCircuit, site: int, active_height_qubits: list[int], up_angles: ndarray[float]):
-        """Synthesizes the up-step rotation with a prefix multiplexor over the parity-strided reachable heights.
-        :param circuit: Circuit receiving the rotation.
-        :param site: Index of the site being prepared.
-        :param active_height_qubits: Counter qubits that can be active before the site.
-        :param up_angles: Up-step angles indexed by each reachable height."""
-        apply_uniformly_controlled_ry_prefix(circuit, up_angles[site % 2::2], active_height_qubits[1:], 2 * site)
-
-    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
+    def update_registers(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Updates the binary height counter and target-specific color stack.
         :param circuit: Circuit receiving the register update.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        self.update_height(circuit, num_sites, site)
-        self.update_stack(circuit, num_sites, site)
+        :param layout: Layout of the site being prepared."""
+        self.update_height(circuit, layout)
+        self.update_stack(circuit, layout)
 
-    def update_height(self, circuit: QuantumCircuit, num_sites: int, site: int):
-        """Increments the height counter on an up step and decrements it on a down step.
-        :param circuit: Circuit receiving the height update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param site: Index of the site being prepared."""
-        current_max_height = min(site, num_sites - site)
-        num_state_qubits = 2 * num_sites
-        clean_tail = list(range(2 * (site + 1), num_state_qubits - min(site + 1, num_sites - site)))
-        outgoing_height_qubits = list(range(num_state_qubits, num_state_qubits + min(site + 1, num_sites - site - 1).bit_length()))
-        controlled_counter_step(circuit, 2 * site, outgoing_height_qubits, clean_tail, 1)
-        if current_max_height >= 1:
-            circuit.x(2 * site)
-            controlled_counter_step(circuit, 2 * site, list(range(num_state_qubits, num_state_qubits + current_max_height.bit_length())), clean_tail, -1)
-            circuit.x(2 * site)
-
-    def update_stack(self, circuit: QuantumCircuit, num_sites: int, site: int):
+    def update_stack(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Pushes one color on an up step and pops one on a down step through merged reversal layers.
         :param circuit: Circuit receiving the stack update.
-        :param num_sites: Number of sites in the Fredkin chain.
-        :param site: Index of the site being prepared."""
-        stack_qubits = self.get_stack_qubits(2, num_sites, site)[0]
+        :param layout: Layout of the site being prepared."""
+        up_qubit, color_qubit = layout.site_qubits
+        # One reversal serves push and pop alike, so it runs over every slot either direction touches.
+        stack_qubits = layout.stack_qubits
         # A Fredkin site always steps, so the reversal shared by push and pop needs no control.
         for index in range(len(stack_qubits) // 2):
             circuit.swap(stack_qubits[index], stack_qubits[-1 - index])
         # Reversing the stack without its top completes the push; reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, 2 * site, stack_qubits[1:])
-        circuit.x(2 * site)
-        apply_controlled_reversal(circuit, 2 * site, [2 * site + 1] + stack_qubits)
-        circuit.x(2 * site)
-        circuit.ccx(2 * site, 2 * site + 1, 2 * num_sites - 1)
+        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
+        circuit.x(up_qubit)
+        apply_controlled_reversal(circuit, up_qubit, [color_qubit] + stack_qubits)
+        circuit.x(up_qubit)
+        circuit.ccx(up_qubit, color_qubit, stack_qubits[0])
 
-    def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
-        """Clears the deterministic final height-counter bit.
-        :param circuit: Circuit receiving the final operation.
-        :param num_sites: Number of sites in the Fredkin chain."""
-        circuit.x(2 * num_sites)
+    def finalize_registers(self, circuit: QuantumCircuit, layout: FredkinLayout):
+        """Leaves the counter alone, which the last step has already brought back to zero.
+        The walk ends one step above zero, and a half-height counter reads that last height as zero, so the register the
+        second-to-last site steps is emptied by that step rather than by anything left to do here.
+        :param circuit: Circuit receiving no final operation.
+        :param layout: Layout of the site being prepared."""
 
 
-class FredkinQubitPrep(ColoredFredkinPrep):
-    """Prepares colored Fredkin states with no ancillary qubits."""
+class FredkinQubitPrep(BorrowedCounterPrep, ColoredFredkinPrep):
+    """Prepares colored Fredkin states with no ancillary qubits, on the counter FredkinAncillaPrep keeps a register for.
+    Two qubits per site leave a band about half as wide as the Motzkin one, so the counter is handed back with four sites
+    still to prepare rather than one. Those four read their heights off the stack sentinel, over windows of five slots at
+    the widest, which is what keeps the multiplexor they use out of the exponential range the whole chain used to sit in."""
+    layout_class: ClassVar[type[Layout]] = FredkinQubitLayout
 
-    def prepare(self, num_sites: int) -> QuantumCircuit:
-        """Builds a qubit-optimized exact circuit on exactly two qubits per site.
-        :param num_sites: Even number of sites in the Fredkin chain.
-        :return: Quantum circuit preparing the exact colored Fredkin state."""
-        assert num_sites >= 2 and num_sites % 2 == 0, "Fredkin words exist only for even num_sites"
-        return super().prepare_template(QuantumCircuit(2 * num_sites), self.build_completion_counts(num_sites))
-
-    def initialize_registers(self, circuit: QuantumCircuit):
-        """Initializes the stack sentinel representing height zero.
-        :param circuit: Circuit receiving the initialization."""
-        circuit.x(circuit.num_qubits - 1)
-
-    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
-        """Prepares the up-step amplitude from the sentinel stack height encoding.
+    def prepare_directions(self, circuit: QuantumCircuit, counts: list[list[int]], layout: FredkinLayout):
+        """Prepares the up-step amplitude from the borrowed counter, or off the sentinel stack once the counter is gone.
         :param circuit: Circuit receiving the direction preparation.
         :param counts: Completion-count table indexed by remaining sites and current height.
-        :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        current_max_height = min(site, num_sites - site)
-        num_state_qubits = 2 * num_sites
-        sites_left = num_sites - site
-        stack_window = [num_state_qubits - 1 - stack_index for stack_index in range(current_max_height + 1)]
-        has_borrow_room = num_state_qubits - 2 - 2 * current_max_height >= 2 * (site + 1)
-        if has_borrow_room and current_max_height >= 6:
-            no_bits_above = [num_state_qubits - 2 - current_max_height - stack_index for stack_index in range(current_max_height + 1)]
-            circuit.x(no_bits_above[current_max_height])
-            for height in range(current_max_height - 1, -1, -1):
-                circuit.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[height + 1], stack_window[height + 1], no_bits_above[height]])
-            for height in range(current_max_height + 1):
-                angles = np.zeros(4)
-                angles[3] = self.up_step_angle(counts, sites_left, height)
-                apply_uniformly_controlled_ry_full(circuit, angles, [stack_window[height], no_bits_above[height]], 2 * site)
-            for height in range(current_max_height):
-                circuit.append(XGate().control(2, ctrl_state=0b01), [no_bits_above[height + 1], stack_window[height + 1], no_bits_above[height]])
-            circuit.x(no_bits_above[current_max_height])
+        :param layout: Layout of the site being prepared."""
+        if not self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites):
+            super().prepare_directions(circuit, counts, layout)
             return
-        up_angles = np.zeros(2 ** (current_max_height + 1))
-        for stack_value in range(1, up_angles.size):
-            up_angles[stack_value] = self.up_step_angle(counts, sites_left, stack_value.bit_length() - 1)
-        apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, 2 * site)
+        current_max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        sites_left = layout.num_sites - layout.prepared_sites
+        up_qubit, _ = layout.site_qubits
+        # Every site that gets here is past the teardown, with at most four sites left to fall through, so this
+        # multiplexes over a window of five slots at the widest rather than half the chain.
+        stack_window = layout.stack_qubits[:current_max_height + 1]
+        up_angles = np.zeros(2 ** len(stack_window))
+        # The angle sees the height alone, which the sentinel encodes as the index of the leading 1, so every stack value
+        # in [2 ** height, 2 ** (height + 1)) shares one angle.
+        for height in range(current_max_height + 1):
+            up_angles[2 ** height : 2 ** (height + 1)] = self.up_step_angle(counts, sites_left, height)
+        apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, up_qubit)
 
-    def update_registers(self, circuit: QuantumCircuit, counts: list[list[int]], site: int):
-        """Updates the sentinel stack, this target's only register, with exact controlled shifts.
+    def update_stack(self, circuit: QuantumCircuit, layout: FredkinLayout):
+        """Pushes one color on an up step and pops one on a down step with exact controlled shifts.
+        Once the sentinel has been planted the shift carries it with the colors, which is what keeps it marking the height
+        the site leaves behind; until then the window is the colors alone and one slot shorter.
         :param circuit: Circuit receiving the stack update.
-        :param counts: Completion-count table indexed by remaining sites and current height.
-        :param site: Index of the site being prepared."""
-        num_sites = len(counts) - 1
-        num_state_qubits = 2 * num_sites
-        current_max_height = min(site, num_sites - site)
-        max_prepush_stack_top = min(site, num_sites - site - 2)
-        for stack_index in range(max_prepush_stack_top, -1, -1):
-            circuit.cswap(2 * site, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
-        circuit.ccx(2 * site, 2 * site + 1, num_state_qubits - 1)
-        if current_max_height >= 1:
-            circuit.x(2 * site)
-            if site == num_sites - 2:
+        :param layout: Layout of the site being prepared."""
+        up_qubit, color_qubit = layout.site_qubits
+        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
+        left_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        sentinel_slot = self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites)
+        popped_stack = layout.stack_qubits[:max_height + sentinel_slot]
+        pushed_stack = layout.stack_qubits[:left_height + sentinel_slot]
+        for stack_index in range(len(pushed_stack) - 2, -1, -1):
+            circuit.cswap(up_qubit, pushed_stack[stack_index], pushed_stack[stack_index + 1])
+        circuit.ccx(up_qubit, color_qubit, pushed_stack[0])
+        if max_height:
+            circuit.x(up_qubit)
+            if layout.prepared_sites == layout.num_sites - 2:
                 # The full stack reaches the current color qubit only here; pop it as a three-cycle.
-                circuit.cswap(2 * site, 2 * site + 1, num_state_qubits - 1)
-                circuit.cswap(2 * site, num_state_qubits - 2, num_state_qubits - 1)
+                circuit.cswap(up_qubit, color_qubit, popped_stack[0])
+                circuit.cswap(up_qubit, popped_stack[1], popped_stack[0])
             else:
-                circuit.ccx(2 * site, num_state_qubits - 1, 2 * site + 1)
-                circuit.ccx(2 * site, 2 * site + 1, num_state_qubits - 1)
-                for stack_index in range(current_max_height):
-                    circuit.cswap(2 * site, num_state_qubits - 1 - stack_index, num_state_qubits - 2 - stack_index)
-            circuit.x(2 * site)
+                circuit.ccx(up_qubit, popped_stack[0], color_qubit)
+                circuit.ccx(up_qubit, color_qubit, popped_stack[0])
+                for stack_index in range(len(popped_stack) - 1):
+                    circuit.cswap(up_qubit, popped_stack[stack_index], popped_stack[stack_index + 1])
+            circuit.x(up_qubit)
 
-    def finalize_registers(self, circuit: QuantumCircuit, num_sites: int):
+    def finalize_registers(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Converts the final sentinel encoding into the forced last down step.
         :param circuit: Circuit receiving the final operations.
-        :param num_sites: Number of sites in the Fredkin chain."""
-        circuit.x(2 * num_sites - 2)
-
-
+        :param layout: Layout of the site being prepared."""
+        circuit.x(layout.site_qubits[0])

@@ -3,6 +3,13 @@
 ## v0.5.0
 
 - Removed height-capped Motzkin preparation: focus repo on exact state prep.
+- Cleared the borrowed height counter of the qubit-optimized Motzkin target with threshold patterns over the stack instead of one flag per reachable height, which needs no clean qubits and so no longer forces the teardown six sites from the chain's end.
+- Let that counter step without its carry chain once the free band is too narrow for one, which together with the new teardown keeps it alive to within two sites of the end: 10-20% fewer CX and 30-40% less depth from seven sites up, and the cost cutoff that read short chains off the stack instead is gone.
+- Gave the qubit-optimized Fredkin target the same borrowed counter, which takes its transpiled CX count and depth from exponential in the chain length to O(N^2): at twenty sites 64% fewer CX and 80% less depth, and the height is read off the stack only over the last four sites, where the window is at most five slots wide.
+- Halved the Fredkin height counter, whose low bit a Dyck walk fixes to the parity of the site index: one qubit narrower, one carry shorter, and one conditional step per site instead of two. The CX-and-depth-optimized target keeps one ancilla fewer and runs 23% fewer CX and 14% less depth at twenty sites; the qubit-optimized one borrows a register that fits four sites longer and tears down in four gates.
+- Stopped carrying the stack sentinel of the two ancilla-free targets through the sites that hold the borrowed counter, writing it from the counter at the site that hands the counter back instead. The sites before that shift the colors alone, one slot less each: 8-11% fewer CX and 12-29% less depth for the Motzkin qubit target, 8-11% and 9-15% for the Fredkin one.
+- Synthesized the carry-free ladder's multi-controlled X where it is emitted instead of leaving it to the transpiler, which had been borrowing a stack slot or an unwritten site qubit to hold its intermediate results and so chaining the counter's work to that qubit's. It cost 21-25% of the depth on the chains where the borrowed qubit fell on the critical path, and two CX everywhere else.
+- Factored the borrowing shared by the two ancilla-free targets into `BorrowedCounterLayout` and `BorrowedCounterPrep`, and dropped the per-height flags the Fredkin stack read no longer reaches.
 
 ## v0.4.1
 

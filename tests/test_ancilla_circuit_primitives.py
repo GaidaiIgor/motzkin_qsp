@@ -11,7 +11,7 @@ from qiskit.quantum_info import Operator, Statevector
 
 from spin_chain_state_prep.common import apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, controlled_counter_step, rp_ccx, \
     rp_cswap
-from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, get_motzkin_circuit
+from spin_chain_state_prep.preparation import ColoredMotzkinPrep, MotzkinCXPrep, MotzkinLayout, get_motzkin_circuit
 
 
 class TestRelativePhaseGates(TestCase):
@@ -69,40 +69,49 @@ class TestMultiplexedRotation(TestCase):
 
 
 class TestControlledCounterStep(TestCase):
-    """Checks the carry-chain controlled height increment and decrement."""
+    """Checks the controlled height increment and decrement, both over a carry chain and without one."""
 
-    def test_controlled_counter_step_with_clean_ancillas(self):
-        """Verifies controlled +/-1 mod 2^w on every height value, with ancillas returned to zero."""
+    def test_controlled_counter_step_matches_modular_step(self):
+        """Verifies controlled +/-1 mod 2^w on every height value, with any ancillas returned to zero.
+        A step given no clean qubits to carry through runs as a ladder of multi-controlled gates instead, which owes the
+        same modular step, so the step is checked with the carries and without them."""
         for num_height_qubits in range(1, 6):
             for direction in (-1, 1):
-                with self.subTest(num_height_qubits=num_height_qubits, direction=direction):
-                    ancilla_count = max(0, num_height_qubits - 1)
-                    circuit = QuantumCircuit(1 + num_height_qubits + ancilla_count)
-                    controlled_counter_step(circuit, 0, list(range(1, 1 + num_height_qubits)),
-                                            list(range(1 + num_height_qubits, circuit.num_qubits)), direction)
-                    matrix = Operator(circuit).data
-                    for control_value in (0, 1):
-                        for height_value in range(2 ** num_height_qubits):
-                            input_index = control_value | (height_value << 1)
-                            expected_height = (height_value + direction * control_value) % 2 ** num_height_qubits
-                            expected_index = control_value | (expected_height << 1)
-                            self.assertAlmostEqual(abs(matrix[expected_index, input_index] - 1), 0, places=9)
+                for carries in (True, False):
+                    with self.subTest(num_height_qubits=num_height_qubits, direction=direction, carries=carries):
+                        ancilla_count = max(0, num_height_qubits - 1) if carries else 0
+                        circuit = QuantumCircuit(1 + num_height_qubits + ancilla_count)
+                        controlled_counter_step(circuit, 0, list(range(1, 1 + num_height_qubits)),
+                                                list(range(1 + num_height_qubits, circuit.num_qubits)), direction)
+                        matrix = Operator(circuit).data
+                        for control_value in (0, 1):
+                            for height_value in range(2 ** num_height_qubits):
+                                input_index = control_value | (height_value << 1)
+                                expected_height = (height_value + direction * control_value) % 2 ** num_height_qubits
+                                expected_index = control_value | (expected_height << 1)
+                                self.assertAlmostEqual(abs(matrix[expected_index, input_index] - 1), 0, places=9)
 
     def test_bidirectional_height_update_is_phase_clean(self):
-        """Verifies the shared up/down height update on every reachable control and counter value."""
+        """Verifies the shared up/down height update on every reachable control and counter value.
+        The update reads its step qubits off the site being prepared, so one prepared site places them on qubits three
+        and four, and anything past the first site selects the bidirectional form over the plain first increment."""
         preparation = MotzkinCXPrep()
+        prepared_sites = 1
         for register_width in range(1, 6):
-            num_qubits = 2 * register_width + 1
-            register_bits = list(range(2, register_width + 2))
-            ancillas = list(range(register_width + 2, num_qubits))
+            num_qubits = 2 * register_width + 4
+            register_bits = list(range(5, register_width + 5))
+            ancillas = list(range(register_width + 5, num_qubits))
+            layout = MotzkinLayout(2, prepared_sites, [3, 4, 5], [], register_bits, ancillas)
             for up_control, down_control, change in ((0, 0, 0), (1, 0, 1), (0, 1, -1)):
                 for register_value in range(2 ** register_width):
                     with self.subTest(register_width=register_width, up_control=up_control, down_control=down_control, register_value=register_value):
-                        bits = [up_control, down_control] + [(register_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
-                        circuit = basis_circuit(num_qubits, bits)
-                        preparation.update_binary_height(circuit, 0, 1, register_bits, register_bits, ancillas)
+                        steps = [0, 0, 0, up_control, down_control]
+                        counter = [(register_value >> bit) & 1 for bit in range(register_width)]
+                        circuit = basis_circuit(num_qubits, steps + counter + [0] * len(ancillas))
+                        preparation.update_height(circuit, layout)
                         expected_value = (register_value + change) % 2 ** register_width
-                        expected_bits = [up_control, down_control] + [(expected_value >> j) & 1 for j in range(register_width)] + [0] * len(ancillas)
+                        expected_counter = [(expected_value >> bit) & 1 for bit in range(register_width)]
+                        expected_bits = steps + expected_counter + [0] * len(ancillas)
                         expected_index = sum(bit << qubit for qubit, bit in enumerate(expected_bits))
                         self.assertLess(abs(Statevector(circuit).data[expected_index] - 1), 1e-10)
 
@@ -123,11 +132,13 @@ class TestExactPreparationBeyondDenseRange(TestCase):
                 num_words = ColoredMotzkinPrep.build_completion_counts(num_sites)[num_sites][0]
                 self.assertLess(np.max(np.abs(amplitudes - 1 / np.sqrt(num_words))), 1e-10)
 
-    def test_natural_linear_decoder_prepares_exact_state(self):
-        """Verifies the naturally selected linear decoder has exact support and uniform positive amplitudes."""
+    def test_borrowed_counter_teardown_prepares_exact_state(self):
+        """Verifies the chain that tears a borrowed counter down against the stack has exact support and uniform positive amplitudes.
+        The zero-controlled gate the assertion looks for is the teardown's, so it also pins the length as one that
+        borrows a counter at all rather than reading every height off the stack."""
         num_sites = 12
         circuit = get_motzkin_circuit(num_sites, "qubits")
-        self.assertIn("ccx_o1", circuit.count_ops())
+        self.assertIn("ccx_o0", circuit.count_ops())
         basis_indices, amplitudes = sparse_simulate(circuit)
         order = np.argsort(basis_indices)
         basis_indices, amplitudes = basis_indices[order], amplitudes[order]
@@ -211,15 +222,12 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
         qubits = [circuit.find_bit(bit).index for bit in instruction.qubits]
         if name == "x":
             basis_indices = basis_indices ^ (1 << qubits[0])
-        elif name == "cx":
-            control_mask, target_mask = 1 << qubits[0], 1 << qubits[1]
-            basis_indices = np.where((basis_indices & control_mask) != 0, basis_indices ^ target_mask, basis_indices)
-        elif name == "ccx" or name.startswith("ccx_o"):
-            control_masks = [1 << qubit for qubit in qubits[:-1]]
+        elif name.split("_o")[0] in ("cx", "ccx", "mcx"):
+            # One branch serves every width of controlled X, and the control state serves the patterns of zero controls.
             target_mask = 1 << qubits[-1]
             hit = np.ones(basis_indices.size, dtype=bool)
-            for index, mask in enumerate(control_masks):
-                hit &= ((basis_indices & mask) != 0) == (instruction.operation.ctrl_state >> index & 1)
+            for index, qubit in enumerate(qubits[:-1]):
+                hit &= ((basis_indices & (1 << qubit)) != 0) == (instruction.operation.ctrl_state >> index & 1)
             basis_indices = np.where(hit, basis_indices ^ target_mask, basis_indices)
         elif name == "swap":
             qubit_1_mask, qubit_2_mask = 1 << qubits[0], 1 << qubits[1]
@@ -234,16 +242,18 @@ def sparse_simulate(circuit: QuantumCircuit, prune: float = 1e-13) -> tuple[ndar
             control_1, control_2, target = ((basis_indices & mask) != 0 for mask in (mask_1, mask_2, target_mask))
             amplitudes *= np.where(control_1 & control_2, np.where(target, -1j, 1j), np.where(control_1 & ~control_2 & target, -1, 1))
             basis_indices = np.where(control_1 & control_2, basis_indices ^ target_mask, basis_indices)
-        elif name in ("s", "sdg"):
-            amplitudes *= np.where((basis_indices & (1 << qubits[0])) != 0, 1j if name == "s" else -1j, 1)
-        elif name in ("ry", "ch"):
+        elif name in ("s", "sdg", "p"):
+            angle = float(instruction.operation.params[0]) if name == "p" else np.pi / 2 * (1 if name == "s" else -1)
+            amplitudes *= np.where((basis_indices & (1 << qubits[0])) != 0, np.exp(1j * angle), 1)
+        elif name in ("ry", "ch", "h"):
             target_mask = 1 << qubits[-1]
             if name == "ry":
                 active = np.ones(basis_indices.size, dtype=bool)
                 half_angle = float(instruction.operation.params[0]) / 2
                 m00, m01, m10, m11 = np.cos(half_angle), -np.sin(half_angle), np.sin(half_angle), np.cos(half_angle)
             else:
-                active = (basis_indices & (1 << qubits[0])) != 0
+                # A Hadamard is the controlled one without its control, which is the only difference between the two.
+                active = (basis_indices & (1 << qubits[0])) != 0 if name == "ch" else np.ones(basis_indices.size, dtype=bool)
                 m00 = m01 = m10 = 1 / np.sqrt(2)
                 m11 = -m00
             passive_indices, passive_amplitudes = basis_indices[~active], amplitudes[~active]

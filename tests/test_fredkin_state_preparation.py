@@ -2,43 +2,20 @@
 
 from __future__ import annotations
 
-from inspect import signature
 from unittest import TestCase, main as unittest_main
+from unittest.mock import patch
 
 import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import Statevector
 
-from spin_chain_state_prep.preparation import ColoredFredkinPrep, ColoredMotzkinPrep, FredkinAncillaPrep, FredkinQubitPrep, TwoColorPrep, \
-    WalkStatePrep, get_fredkin_circuit
+from spin_chain_state_prep.preparation import ColoredFredkinPrep, FredkinAncillaPrep, FredkinQubitLayout, FredkinQubitPrep, get_fredkin_circuit
 from test_ancilla_circuit_primitives import sparse_simulate
+from test_sequential_state_preparation import borrowing_until
 
 
-class TestFredkinStatePreparationHierarchy(TestCase):
-    """Checks that Fredkin targets share the common walk template with Motzkin."""
-
-    def test_fredkin_and_motzkin_share_walk_template(self):
-        """Verifies both state families inherit the common preparation flow through parallel hierarchies."""
-        self.assertTrue(issubclass(ColoredFredkinPrep, WalkStatePrep))
-        self.assertTrue(issubclass(ColoredFredkinPrep, TwoColorPrep))
-        self.assertTrue(issubclass(ColoredMotzkinPrep, WalkStatePrep))
-        self.assertNotIn("prepare_template", ColoredFredkinPrep.__dict__)
-        self.assertNotIn("prepare_site", ColoredFredkinPrep.__dict__)
-        self.assertIn("prepare_color", ColoredFredkinPrep.__dict__)
-        for preparation_class in (FredkinQubitPrep, FredkinAncillaPrep):
-            with self.subTest(preparation_class=preparation_class):
-                self.assertTrue(issubclass(preparation_class, ColoredFredkinPrep))
-                self.assertNotIn("prepare_site", preparation_class.__dict__)
-                self.assertIn("prepare", preparation_class.__dict__)
-
-    def test_target_implementations_are_stateless(self):
-        """Verifies preparation instances retain no state before or after building a circuit."""
-        for preparation_class in (FredkinQubitPrep, FredkinAncillaPrep):
-            with self.subTest(preparation_class=preparation_class):
-                preparation = preparation_class()
-                self.assertEqual(preparation.__dict__, {})
-                preparation.prepare(4)
-                self.assertEqual(preparation.__dict__, {})
+class TestFredkinTargetDispatch(TestCase):
+    """Checks that each Fredkin optimization target builds the circuit it names."""
 
     def test_factory_maps_targets_with_cx_and_depth_coinciding(self):
         """Verifies the factory maps qubits to its own class and resolves cx and depth to the shared ancilla class."""
@@ -47,11 +24,6 @@ class TestFredkinStatePreparationHierarchy(TestCase):
             with self.subTest(optimization_target=optimization_target):
                 self.assertEqual(get_fredkin_circuit(4, optimization_target), FredkinAncillaPrep().prepare(4))
         self.assertEqual(get_fredkin_circuit(6, "cx"), get_fredkin_circuit(6, "depth"))
-
-    def test_steps_do_not_repeat_derived_context(self):
-        """Verifies Fredkin count and direction steps accept only independently needed inputs."""
-        self.assertEqual(tuple(signature(ColoredFredkinPrep.build_completion_counts).parameters), ("num_sites",))
-        self.assertEqual(tuple(signature(FredkinAncillaPrep.prepare_directions).parameters), ("self", "circuit", "counts", "site"))
 
 
 class TestFredkinTargetEnumeration(TestCase):
@@ -77,22 +49,59 @@ class TestFredkinExactPreparation(TestCase):
                 assert_exact_colored_fredkin_state(self, circuit, num_sites)
 
     def test_ancilla_circuits_prepare_exact_state(self):
-        """Verifies the CX- and depth-optimized circuits use a height counter and prepare the exact state."""
+        """Verifies the CX- and depth-optimized circuits use a height counter and prepare the exact state.
+        The counter holds half the reachable height, the other half being the parity a Dyck site steps into, so the
+        register is the bit-length of a quarter of the chain rather than of half of it."""
         for optimization_target in ("cx", "depth"):
             for num_sites in (2, 4, 6):
                 with self.subTest(optimization_target=optimization_target, num_sites=num_sites):
                     circuit = get_fredkin_circuit(num_sites, optimization_target)
-                    self.assertEqual(circuit.num_qubits, 2 * num_sites + max(1, (num_sites // 2).bit_length()))
+                    self.assertEqual(circuit.num_qubits, 2 * num_sites + (num_sites // 4).bit_length())
                     assert_exact_colored_fredkin_state(self, circuit, num_sites)
+
+
+class TestFredkinBorrowedHeightCounter(TestCase):
+    """Checks the binary height counter that the no-ancilla Fredkin target borrows from its own data qubits."""
+
+    def test_every_borrowable_counter_phase_prepares_exact_state(self):
+        """Verifies exactness for each counter phase the free band allows, not just the one the band itself ends at.
+        Only the shortest chains have a statevector small enough to simulate, so the counter, its relocation and its
+        teardown are exercised here by forcing every phase length the band can hold, and with it every height the
+        teardown can be left to clear."""
+        for num_sites in (4, 6, 8):
+            for last_height_site in range(-1, num_sites - 1):
+                with self.subTest(num_sites=num_sites, last_height_site=last_height_site):
+                    with patch.object(FredkinQubitLayout, "get_height_and_carry_qubits",
+                                      borrowing_until(FredkinQubitLayout, last_height_site)):
+                        assert_exact_colored_fredkin_state(self, FredkinQubitPrep().prepare(num_sites), num_sites)
+
+    def test_counter_never_touches_occupied_qubits(self):
+        """Verifies the borrowed qubits stay clear of the prepared sites at the lengths that turn the counter on.
+        Those lengths are past statevector simulation, and an overlap there would silently corrupt the state rather than
+        raise, so each site's gates are checked against the qubits already spoken for."""
+        for num_sites in range(12, 25, 2):
+            with self.subTest(num_sites=num_sites):
+                counts = ColoredFredkinPrep.build_completion_counts(num_sites)
+                preparation = FredkinQubitPrep()
+                circuit = QuantumCircuit(2 * num_sites)
+                preparation.initialize_registers(circuit, FredkinQubitLayout.at(num_sites, 0))
+                for prepared_sites in range(num_sites - 1):
+                    gate_count = len(circuit.data)
+                    layout = FredkinQubitLayout.at(num_sites, prepared_sites)
+                    preparation.prepare_site(circuit, counts, layout)
+                    touched = {circuit.find_bit(qubit).index for instruction in circuit.data[gate_count:] for qubit in instruction.qubits}
+                    borrowed = touched - set(layout.site_qubits) - set(layout.stack_qubits)
+                    self.assertEqual(borrowed & set(range(2 * prepared_sites)), set(), f"prepared_sites {prepared_sites} borrows a prepared qubit")
 
 
 class TestFredkinExactPreparationBeyondDenseRange(TestCase):
     """Checks the Fredkin targets on chain lengths too wide for dense statevector simulation."""
 
     def test_exact_uniform_support(self):
-        """Verifies exact support and uniform positive amplitudes via sparse simulation for num_sites = 8, 10."""
+        """Verifies exact support and uniform positive amplitudes via sparse simulation, over the cutoff that turns the
+        borrowed counter on at twelve sites."""
         for optimization_target in ("qubits", "cx", "depth"):
-            for num_sites in (8, 10):
+            for num_sites in (8, 10, 12):
                 with self.subTest(optimization_target=optimization_target, num_sites=num_sites):
                     basis_indices, amplitudes = sparse_simulate(get_fredkin_circuit(num_sites, optimization_target))
                     order = np.argsort(basis_indices)
