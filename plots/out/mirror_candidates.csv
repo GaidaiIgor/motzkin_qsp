@@ -1,0 +1,14 @@
+family,candidate,cx,depth,qubits
+motzkin,SG,1941,4500,85
+motzkin,amplification,3816,5515,80
+motzkin,reverse toward first,1460,3850,80
+motzkin,reverse away first,1464,3962,80
+motzkin,reverse activity,1409,3889,80
+motzkin,MPS block 1,7524,39157,80
+motzkin,MPS block 2,16116,90986,80
+fredkin,SG,642,1436,44
+fredkin,amplification,1758,3672,42
+fredkin,reverse toward first,393,1088,40
+fredkin,reverse away first,393,1002,40
+fredkin,MPS block 1,759,2854,40
+fredkin,MPS block 2,947,3924,40

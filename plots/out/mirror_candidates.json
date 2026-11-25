@@ -1,0 +1,16 @@
+{
+  "qiskit_version": "2.5.0",
+  "sites": 40,
+  "transpile": {
+    "basis_gates": [
+      "cx",
+      "rz",
+      "sx",
+      "x"
+    ],
+    "optimization_level": 3,
+    "seed_transpiler": 7
+  },
+  "coupling_map": null,
+  "depth": "all gates"
+}

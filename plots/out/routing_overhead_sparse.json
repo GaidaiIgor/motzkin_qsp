@@ -1,0 +1,277 @@
+{
+  "settings": {
+    "qiskit": "2.5.0",
+    "basis_gates": [
+      "cx",
+      "rz",
+      "sx",
+      "x"
+    ],
+    "optimization_level": 3,
+    "layout_method": "sabre",
+    "routing_method": "sabre",
+    "seed_count": 3
+  },
+  "measurements": {
+    "8": {
+      "logical_qubits": 27,
+      "baseline_cx": 319,
+      "topologies": {
+        "line": {
+          "physical_qubits": 27,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 1083,
+              "seconds": 0.018964999995660037
+            },
+            {
+              "seed": 1,
+              "cx": 1133,
+              "seconds": 0.017283799999859184
+            },
+            {
+              "seed": 2,
+              "cx": 1152,
+              "seconds": 0.014054799976292998
+            }
+          ],
+          "min_cx": 1083,
+          "median_cx": 1133.0,
+          "max_cx": 1152
+        },
+        "ring": {
+          "physical_qubits": 27,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 1134,
+              "seconds": 0.014815600006841123
+            },
+            {
+              "seed": 1,
+              "cx": 1122,
+              "seconds": 0.015452300023753196
+            },
+            {
+              "seed": 2,
+              "cx": 1105,
+              "seconds": 0.014453700045123696
+            }
+          ],
+          "min_cx": 1105,
+          "median_cx": 1122.0,
+          "max_cx": 1134
+        }
+      }
+    },
+    "16": {
+      "logical_qubits": 52,
+      "baseline_cx": 1193,
+      "topologies": {
+        "line": {
+          "physical_qubits": 52,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 5589,
+              "seconds": 0.045210399955976754
+            },
+            {
+              "seed": 1,
+              "cx": 5734,
+              "seconds": 0.04678199999034405
+            },
+            {
+              "seed": 2,
+              "cx": 5815,
+              "seconds": 0.0473092999891378
+            }
+          ],
+          "min_cx": 5589,
+          "median_cx": 5734.0,
+          "max_cx": 5815
+        },
+        "ring": {
+          "physical_qubits": 52,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 5461,
+              "seconds": 0.05416739999782294
+            },
+            {
+              "seed": 1,
+              "cx": 5447,
+              "seconds": 0.036098600015975535
+            },
+            {
+              "seed": 2,
+              "cx": 5407,
+              "seconds": 0.0543036000453867
+            }
+          ],
+          "min_cx": 5407,
+          "median_cx": 5447.0,
+          "max_cx": 5461
+        }
+      }
+    },
+    "32": {
+      "logical_qubits": 101,
+      "baseline_cx": 4351,
+      "topologies": {
+        "line": {
+          "physical_qubits": 101,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 30113,
+              "seconds": 0.21115350001491606
+            },
+            {
+              "seed": 1,
+              "cx": 24132,
+              "seconds": 0.19891040003858507
+            },
+            {
+              "seed": 2,
+              "cx": 28665,
+              "seconds": 0.19735159998526797
+            }
+          ],
+          "min_cx": 24132,
+          "median_cx": 28665.0,
+          "max_cx": 30113
+        },
+        "ring": {
+          "physical_qubits": 101,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 21147,
+              "seconds": 0.17645109997829422
+            },
+            {
+              "seed": 1,
+              "cx": 21270,
+              "seconds": 0.1729870000272058
+            },
+            {
+              "seed": 2,
+              "cx": 21567,
+              "seconds": 0.17889790004119277
+            }
+          ],
+          "min_cx": 21147,
+          "median_cx": 21270.0,
+          "max_cx": 21567
+        }
+      }
+    },
+    "64": {
+      "logical_qubits": 198,
+      "baseline_cx": 16013,
+      "topologies": {
+        "line": {
+          "physical_qubits": 198,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 134808,
+              "seconds": 1.3850631999666803
+            },
+            {
+              "seed": 1,
+              "cx": 144320,
+              "seconds": 1.098808899987489
+            },
+            {
+              "seed": 2,
+              "cx": 123570,
+              "seconds": 1.0952965000178665
+            }
+          ],
+          "min_cx": 123570,
+          "median_cx": 134808.0,
+          "max_cx": 144320
+        },
+        "ring": {
+          "physical_qubits": 198,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 122995,
+              "seconds": 1.0012327000149526
+            },
+            {
+              "seed": 1,
+              "cx": 125420,
+              "seconds": 1.0428988999919966
+            },
+            {
+              "seed": 2,
+              "cx": 119464,
+              "seconds": 1.0598238999955356
+            }
+          ],
+          "min_cx": 119464,
+          "median_cx": 122995.0,
+          "max_cx": 125420
+        }
+      }
+    },
+    "128": {
+      "logical_qubits": 391,
+      "baseline_cx": 60031,
+      "topologies": {
+        "line": {
+          "physical_qubits": 391,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 683519,
+              "seconds": 5.9226507999701425
+            },
+            {
+              "seed": 1,
+              "cx": 676641,
+              "seconds": 5.487107699969783
+            },
+            {
+              "seed": 2,
+              "cx": 701462,
+              "seconds": 7.831656499998644
+            }
+          ],
+          "min_cx": 676641,
+          "median_cx": 683519.0,
+          "max_cx": 701462
+        },
+        "ring": {
+          "physical_qubits": 391,
+          "trials": [
+            {
+              "seed": 0,
+              "cx": 696795,
+              "seconds": 7.460879899968859
+            },
+            {
+              "seed": 1,
+              "cx": 549234,
+              "seconds": 6.11187650001375
+            },
+            {
+              "seed": 2,
+              "cx": 579731,
+              "seconds": 5.495430800016038
+            }
+          ],
+          "min_cx": 549234,
+          "median_cx": 579731.0,
+          "max_cx": 696795
+        }
+      }
+    }
+  }
+}
