@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "motzkin_qsp: Quantum state preparation circuits for Motzkin and Fredkin spin-chain ground states"
+abstract: "Qiskit circuits that prepare the exact uncolored, colored and area-weighted Motzkin and Fredkin states by sequential generation, with O(N^2) transpiled CX count and depth, together with the scripts that produce the figures of the accompanying paper."
+authors:
+  - given-names: Igor
+    family-names: Gaidai
+    affiliation: "University of Tennessee at Chattanooga"
+  - given-names: Tomasz
+    family-names: Szołdra
+    affiliation: "Universität Hamburg"
+version: 0.5.0
+date-released: 2026-11-25
+license: Apache-2.0
+repository-code: "https://github.com/GaidaiIgor/motzkin_qsp"
+keywords:
+  - quantum state preparation
+  - quantum circuits
+  - Motzkin spin chain
+  - Fredkin spin chain
+  - entanglement
