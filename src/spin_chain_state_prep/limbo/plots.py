@@ -50,7 +50,7 @@ def plot_middle_entropy():
     # carrying one leave them behind. What they show past the cut is their slope, not where they end up, and that
     # slope is already set by the time they run off the top.
     axes.set_ylim(0, 10)
-    axes.set_xlabel("Number of Sites", fontsize=20)
+    axes.set_xlabel("Number of sites", fontsize=20)
     axes.set_ylabel("Entanglement Entropy (bits)", fontsize=20)
     axes.tick_params(labelsize=20)
     axes.grid(alpha=0.3)

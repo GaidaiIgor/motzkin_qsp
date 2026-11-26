@@ -59,7 +59,7 @@ def plot_stat(stat: str):
     # Both statistics run over four decades, which only a logarithmic axis holds without burying the smallest curves.
     axes.set_yscale("log")
     axes.set_xticks(range(5, max(all_sites) + 1, 5))
-    axes.set_xlabel("Number of Sites", fontsize=20)
+    axes.set_xlabel("Number of sites", fontsize=20)
     axes.set_ylabel(stat_labels[stat], fontsize=20)
     axes.tick_params(labelsize=20)
     axes.grid(alpha=0.3)

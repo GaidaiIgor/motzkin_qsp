@@ -45,7 +45,7 @@ def plot_main_states(stat: str, labels: tuple[str, ...] = MAIN_STATES, name: str
     axes.set_ylim(0, ticks[-1])
     axes.set_xticks(range(5, 41, 5))
     axes.set_xlim(0, 42)
-    axes.set_xlabel("Number of Sites", fontsize=30)
+    axes.set_xlabel("Number of sites", fontsize=30)
     axes.set_ylabel({"cx": "CX Count", "depth": "Circuit Depth"}[stat], fontsize=30)
     axes.tick_params(labelsize=30)
     axes.grid(alpha=0.3)
@@ -83,7 +83,7 @@ def plot_stat(family: str, stat: str, sequential: bool = True, include_counterex
         axes.set_ylim(0, ticks[-1])
         axes.set_xlim(0, 42)
     font_size = 20 if stat == "entropy" else 30
-    axes.set_xlabel("Number of Sites", fontsize=font_size)
+    axes.set_xlabel("Number of sites", fontsize=font_size)
     axes.set_ylabel({"cx": "CX Count", "depth": "Circuit Depth", "entropy": "Entanglement Entropy (bits)"}[stat], fontsize=font_size)
     axes.tick_params(labelsize=font_size)
     axes.grid(alpha=0.3)
