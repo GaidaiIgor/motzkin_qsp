@@ -652,8 +652,9 @@ def plot_counter_schematic():
     one away for a step down. One increment serves both: negating a counter around an increment is what subtracting
     one from it comes to, so the counter is negated while the step is down, incremented, and negated back. What the
     increment runs on is the up qubit exclusive-ored into the down one, which stands for a step in either direction, a
-    site never taking both. Only the low part of the counter is touched, the part the height standing after this step
-    still fits in."""
+    site never taking both. Only the low part of the counter is touched, the part that holds the height both before and
+    after this step. Past the middle of the chain the height before the step can need one bit more than the height after
+    it, and a decrement confined to the narrower part would lose its borrow out of the top bit."""
     figure, axes = plt.subplots(figsize=(7.7, 3.1))
     figure.subplots_adjust(0, 0, 1, 1)
     label_size, wire_end = 1.5 * WIRE_FONTSIZE * SITE_LABEL_SCALE, 8
@@ -663,7 +664,7 @@ def plot_counter_schematic():
     # The aspect only reaches the coordinates at drawing time, and the boxes and braces below measure text
     # against them before that, so it is applied here and they read one scale across and down rather than two.
     axes.apply_aspect()
-    for wire_y, name, width in ((0, r"$\mathrm{up}_\ell$", None), (-1, r"$\mathrm{down}_\ell$", None), (-2, None, r"$a_\ell$"), (-3, None, r"$H-a_\ell$")):
+    for wire_y, name, width in ((0, r"$\mathrm{up}_\ell$", None), (-1, r"$\mathrm{down}_\ell$", None), (-2, None, r"$b_\ell$"), (-3, None, r"$H-b_\ell$")):
         axes.plot([0, wire_end], [wire_y, wire_y], color="black", linewidth=1.3, zorder=1)
         if name:
             axes.text(-0.1, wire_y, name, ha="right", va="center", fontsize=label_size)
@@ -696,8 +697,8 @@ def plot_increment_schematic():
     figure.subplots_adjust(0, 0, 1, 1)
     label_size = 2.25 * WIRE_FONTSIZE * SITE_LABEL_SCALE
     forward_x, backward_x, wire_end = 4, 11.8, 16.9
-    for wire_y, name in ((0, r"$\mathrm{down}_\ell$"), (-1, "$h_1$"), (-2, "$g_1$"), (-3, "$h_2$"), (-4, "$g_2$"), (-6, r"$g_{a_\ell-3}$"),
-                         (-7, r"$h_{a_\ell-2}$"), (-8, r"$g_{a_\ell-2}$"), (-9, r"$h_{a_\ell-1}$"), (-10, r"$g_{a_\ell-1}$"), (-11, r"$h_{a_\ell}$")):
+    for wire_y, name in ((0, r"$\mathrm{down}_\ell$"), (-1, "$h_1$"), (-2, "$g_1$"), (-3, "$h_2$"), (-4, "$g_2$"), (-6, r"$g_{b_\ell-3}$"),
+                         (-7, r"$h_{b_\ell-2}$"), (-8, r"$g_{b_\ell-2}$"), (-9, r"$h_{b_\ell-1}$"), (-10, r"$g_{b_\ell-1}$"), (-11, r"$h_{b_\ell}$")):
         for start, end in ((0, forward_x - 0.55), (forward_x + 0.55, backward_x - 0.55), (backward_x + 0.55, wire_end)):
             axes.plot([start, end], [wire_y, wire_y], color="black", linewidth=1.3, zorder=1)
         for dots_x in (forward_x, backward_x):
