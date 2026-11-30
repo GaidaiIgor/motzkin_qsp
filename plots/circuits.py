@@ -20,9 +20,10 @@ import numpy as np
 matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.colors import same_color
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
-from matplotlib.patches import FancyBboxPatch, PathPatch
+from matplotlib.patches import Circle, FancyBboxPatch, PathPatch
 from matplotlib.path import Path as MplPath
 from matplotlib.textpath import text_to_path
 from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
@@ -494,12 +495,16 @@ def plot_color_schematic():
 def plot_color_update_cx_schematic():
     """Draws and saves the CX-optimized color update of one site, which MotzkinCXPrep emits, as a fresh color, a shift
     down and a color copy for an up step, and a color exchange and a shift up for a down step, on shared wires.
-    Slot s_1 is drawn at the bottom and higher indices run upward to h_max(l). The up branch draws the color of the site
-    with a Hadamard, rotates the stack toward higher indices, bringing zero padding to s_1, then XORs the site color into
-    that slot. The down branch swaps the color off s_1 into the site, leaving a zero there, and rotates the stack toward
-    lower indices, carrying that zero to the highest slot. A barrier separates the up branch from the down branch. The
-    ellipses omit adjacent swaps in the same order as their neighbors. MotzkinCXPrep applies the Hadamard before the
-    counter update instead, which acts on none of its qubits, so the two orders prepare the same state.
+    Slot s_1 is drawn at the bottom and higher indices run upward to w_l, the larger of h_max(l - 1) and h_max(l), since
+    the stack holds up to the first of these before the site and up to the second after it. The up branch draws the
+    color of the site with a Hadamard, rotates the stack toward higher indices, bringing zero padding to s_1, then XORs
+    the site color into that slot with a CX. The CX needs no control on the up qubit, since the color qubit of every
+    site not stepping up is still clear there. The down branch swaps the color off s_1 into the site, leaving a zero
+    there, and rotates the stack toward lower indices, carrying that zero to the highest slot. A barrier separates the up
+    branch from the down branch. The ellipses omit adjacent swaps in the same order as their neighbors. MotzkinCXPrep
+    applies the Hadamard before the counter update instead, which acts on none of its qubits, so the two orders prepare
+    the same state, and it leaves out the topmost swap of a branch wherever that swap reaches past h_max(l) for the up
+    branch or h_max(l - 1) for the down branch, since it only ever moves zeros there.
     The stages are named over the up wire: the two runs of swaps by braces, named for where they move a slot in the
     stack, s_1 being its top, and the three single gates by arrows, all the names standing on one line."""
     figure, axes = plt.subplots(figsize=(17.97, 8.7))
@@ -510,8 +515,8 @@ def plot_color_update_cx_schematic():
     axes.set_ylim(-9.6, 1.45)
     axes.set_aspect("equal")
     axes.apply_aspect()
-    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1, r"$\mathrm{down}_\ell$"), (-2, r"$\mathrm{color}_\ell$"), (-3, r"$s_{h_{\max}(\ell)}$"),
-                         (-4, r"$s_{h_{\max}(\ell)-1}$"), (-5, r"$s_{h_{\max}(\ell)-2}$"), (-7, "$s_3$"), (-8, "$s_2$"), (-9, "$s_1$")):
+    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1, r"$\mathrm{down}_\ell$"), (-2, r"$\mathrm{color}_\ell$"), (-3, r"$s_{w_\ell}$"),
+                         (-4, r"$s_{w_\ell-1}$"), (-5, r"$s_{w_\ell-2}$"), (-7, "$s_3$"), (-8, "$s_2$"), (-9, "$s_1$")):
         for start, end in ((0, forward_x - 0.55), (forward_x + 0.55, backward_x - 0.55), (backward_x + 0.55, wire_end)):
             axes.plot([start, end], [wire_y, wire_y], color="black", linewidth=1.3, zorder=1)
         for dots_x in (forward_x, backward_x):
@@ -523,7 +528,7 @@ def plot_color_update_cx_schematic():
     draw_control(axes, 1.3, -2 + reach, 0)
     for x, (first_y, second_y) in zip((2.6, 4, 6.8), ((-3, -4), (-4, -5), (-8, -9))):
         draw_swap(axes, x, 0, first_y, second_y)
-    draw_cx(axes, 7.9, (0, -2), -9)
+    draw_cx(axes, 7.9, (-2,), -9)
     draw_barrier(axes, 8.7)
     draw_swap(axes, 10.1, -1, -2, -9)
     for x, (first_y, second_y) in zip((11.2, 12.6, 15.4), ((-8, -9), (-7, -8), (-3, -4))):
@@ -531,9 +536,10 @@ def plot_color_update_cx_schematic():
     draw_brace(axes, 0.85, 7.05, 2.35, -0.5, "shift down", label_size, horizontal=True)
     draw_brace(axes, 0.85, 15.65, 10.95, -0.5, "shift up", label_size, horizontal=True)
     # The single gates have nothing to gather, so their names stand on the line of the brace labels and point. The
-    # exchange is controlled on the down wire, so its arrow reaches past the up wire to that control.
+    # write and the exchange are controlled on the color and down wires, so their arrows reach past the wires above to
+    # those controls.
     label_y = axes.texts[-1].get_position()[1]
-    for name, x, tip_y in (("new color", 1.3, 0.25), ("write", 7.9, 0.25), ("take color", 10.1, -0.75)):
+    for name, x, tip_y in (("new color", 1.3, 0.25), ("write", 7.9, -1.75), ("take color", 10.1, -0.75)):
         axes.annotate(name, (x, tip_y), (x, label_y), ha="center", va="bottom", fontsize=label_size,
                       arrowprops={"arrowstyle": "-|>", "mutation_scale": 20, "color": "black", "linewidth": 1.5, "shrinkA": 3, "shrinkB": 0})
     axes.axis("off")
@@ -543,12 +549,15 @@ def plot_color_update_cx_schematic():
 def plot_color_update_schematic():
     """Draws and saves the color update of one site, the controlled Hadamard and the three controlled reversals that
     MotzkinDepthPrep emits for it.
-    The first reversal reads up XOR down, with the down qubit restored immediately afterward. The up branch then
-    reverses slots s_2 through s_h_max(l), draws a fresh color with a Hadamard and copies it to s_1 with a Toffoli; the
-    down branch reverses the color together with every stack slot, which takes the color of the step it closes off the
-    stack. The Hadamard and the Toffoli precede the down reversal here because the two step flags are mutually exclusive
-    on valid inputs, allowing everything the up branch does to share one block. MotzkinDepthPrep applies the Hadamard
-    before the counter update instead, which acts on none of its qubits, so the two orders prepare the same state.
+    The stack slots run up to w_l, the larger of h_max(l - 1) and h_max(l), since the stack holds up to the first of
+    these before the site and up to the second after it. The first reversal reads up XOR down, with the down qubit
+    restored immediately afterward. The up branch then reverses slots s_2 through s_w_l, draws a fresh color with a
+    Hadamard and copies it to s_1 with a CX; the down branch reverses the color together with every stack slot, which
+    takes the color of the step it closes off the stack. The Hadamard and the CX precede the down reversal here because
+    the two step flags are mutually exclusive on valid inputs, allowing everything the up branch does to share one block.
+    The same order is what lets the CX go without a control on the up qubit: the color qubit of every site not stepping
+    up is still clear before the down reversal fills it. MotzkinDepthPrep applies the Hadamard before the counter update
+    instead, which acts on none of its qubits, so the two orders prepare the same state.
     The color wire sits below s_1 so reversing the displayed extended stack matches the native register order."""
     figure, axes = plt.subplots(figsize=(12.95, 5.8))
     figure.subplots_adjust(0, 0, 1, 1)
@@ -557,17 +566,17 @@ def plot_color_update_schematic():
     axes.set_ylim(-5.9, 0.6)
     axes.set_aspect("equal")
     axes.apply_aspect()
-    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1.3, r"$\mathrm{down}_\ell$"), (-2.6, r"$s_{h_{\max}(\ell)}\ldots s_2$"),
+    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1.3, r"$\mathrm{down}_\ell$"), (-2.6, r"$s_{w_\ell}\ldots s_2$"),
                          (-4, "$s_1$"), (-5.3, r"$\mathrm{color}_\ell$")):
         axes.plot([0, wire_end], [wire_y, wire_y], color="black", linewidth=1.3, zorder=1)
         axes.text(-0.1, wire_y, name, ha="right", va="center", fontsize=label_size)
     axes.plot([0.38, 0.62], [-2.73, -2.47], color="black", linewidth=1.3)
-    axes.text(0.5, -2.38, r"$h_{\max}(\ell)-1$", ha="center", va="bottom", fontsize=label_size)
+    axes.text(0.5, -2.38, r"$w_\ell-1$", ha="center", va="bottom", fontsize=label_size)
     draw_cx(axes, 1.5, (0,), -1.3)
     width, reach = draw_box(axes, 2.65, -2.6, -4, "reverse", STACK_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
     draw_control(axes, 2.65, -2.6 + reach, -1.3)
     draw_cx(axes, 3.8, (0,), -1.3)
-    # The 21-point CX targets determine the outer edges of the two stages containing a CX or CCX.
+    # The 21-point CX targets determine the outer edges of the two stages containing a CX.
     marker_reach = 10.5 * figure.dpi / (72 * axes.transData.get_matrix()[0, 0])
     # Each barrier extends 0.2 units on either side, with the same clear gap beyond both edges.
     barrier_gap = 0.35
@@ -577,7 +586,7 @@ def plot_color_update_schematic():
     _, reach = draw_box(axes, push_x + 1.35, -5.3, -5.3, "$H$", PREP_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
     draw_control(axes, push_x + 1.35, -5.3 + reach, 0)
     write_x = push_x + 2.5
-    draw_cx(axes, write_x, (0, -5.3), -4)
+    draw_cx(axes, write_x, (-5.3,), -4)
     pop_x = write_x + marker_reach + 2 * (barrier_gap + 0.2) + width / 2
     _, reach = draw_box(axes, pop_x, -2.6, -5.3, "reverse", STACK_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
     draw_control(axes, pop_x, -2.6 + reach, -1.3)
@@ -591,10 +600,10 @@ def plot_fredkin_stack_schematic():
     """Draws and saves the FredkinAncillaPrep stack update with its one uncontrolled and two controlled reversals.
     A Fredkin site always steps, so the first reversal, which push and pop share, needs no control, and a site has no
     down qubit to mark a pop with, the up qubit left clear doing that instead. The up branch then reverses slots s_2
-    through s_h_max(l) and copies the color to s_1 with a Toffoli, and the down branch reverses the color together with
-    every stack slot. The Toffoli precedes the down reversal, as in plot_color_update_schematic, the two firing on
-    opposite values of the up qubit. The color wire sits below s_1 so reversing the displayed extended stack matches the
-    native register order."""
+    through s_w_l, w_l being the larger of h_max(l - 1) and h_max(l), and copies the color to s_1 with a CX, and the down
+    branch reverses the color together with every stack slot. The CX precedes the down reversal, as in
+    plot_color_update_schematic, which is what lets it go without a control on the up qubit. The color wire sits below
+    s_1 so reversing the displayed extended stack matches the native register order."""
     figure, axes = plt.subplots(figsize=(10.3, 4.12))
     figure.subplots_adjust(0, 0, 1, 1)
     label_size, wire_end = 1.5 * WIRE_FONTSIZE * SITE_LABEL_SCALE, 9.3
@@ -602,20 +611,20 @@ def plot_fredkin_stack_schematic():
     axes.set_ylim(-4.6, 0.6)
     axes.set_aspect("equal")
     axes.apply_aspect()
-    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1.3, r"$s_{h_{\max}(\ell)}\ldots s_2$"), (-2.7, "$s_1$"), (-4, r"$\mathrm{color}_\ell$")):
+    for wire_y, name in ((0, r"$\mathrm{up}_\ell$"), (-1.3, r"$s_{w_\ell}\ldots s_2$"), (-2.7, "$s_1$"), (-4, r"$\mathrm{color}_\ell$")):
         axes.plot([0, wire_end], [wire_y, wire_y], color="black", linewidth=1.3, zorder=1)
         axes.text(-0.1, wire_y, name, ha="right", va="center", fontsize=label_size)
     axes.plot([0.38, 0.62], [-1.43, -1.17], color="black", linewidth=1.3)
-    axes.text(0.5, -1.08, r"$h_{\max}(\ell)-1$", ha="center", va="bottom", fontsize=label_size)
+    axes.text(0.5, -1.08, r"$w_\ell-1$", ha="center", va="bottom", fontsize=label_size)
     width, _ = draw_box(axes, 2.35, -1.3, -2.7, "reverse", STACK_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
-    # The 21-point CX targets determine the outer edge of the stage containing the CCX.
+    # The 21-point CX targets determine the outer edge of the stage containing the write.
     marker_reach = 10.5 * figure.dpi / (72 * axes.transData.get_matrix()[0, 0])
     # Each barrier extends 0.2 units on either side, with the same clear gap beyond both edges.
     barrier_gap = 0.35
     push_x = 2.35 + width + 2 * (barrier_gap + 0.2)
     _, reach = draw_box(axes, push_x, -1.3, -1.3, "reverse", STACK_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
     draw_control(axes, push_x, -1.3 + reach, 0)
-    draw_cx(axes, push_x + 1.35, (0, -4), -2.7)
+    draw_cx(axes, push_x + 1.35, (-4,), -2.7)
     pop_x = push_x + 1.35 + marker_reach + 2 * (barrier_gap + 0.2) + width / 2
     _, reach = draw_box(axes, pop_x, -1.3, -4, "reverse", STACK_COLOR, BOX_FONTSIZE * SITE_BOX_SCALE)
     draw_control(axes, pop_x, -1.3 + reach, 0, 0)
@@ -789,14 +798,15 @@ def plot_rotation_recursion():
 def draw_cx(axes: Axes, x: float, control_ys: tuple[float, ...], target_y: float):
     """Draws a CX or a Toffoli as the dots of its controls, the disc of its target and the line joining them all.
     A dot is round where the square of draw_read is not, an ordinary control being read for one of its values where
-    a multiplexer is read for all of them.
+    a multiplexer is read for all of them. The dots and the line are drawn exactly as draw_control draws the connector
+    of a controlled box, and only the target disc keeps the gate color.
     :param axes: Axes receiving the gate.
     :param x: Horizontal position of the gate.
     :param control_ys: Heights of the control wires.
     :param target_y: Height of the target wire."""
     heights = [*control_ys, target_y]
-    axes.plot([x, x], [min(heights), max(heights)], color=GATE_COLOR, linewidth=2, zorder=2)
-    axes.plot([x] * len(control_ys), control_ys, marker="o", markersize=12, linestyle="none", color=GATE_COLOR, zorder=4)
+    axes.plot([x, x], [min(heights), max(heights)], color="black", linewidth=1.3, zorder=2)
+    axes.plot([x] * len(control_ys), control_ys, marker="o", markersize=9, linestyle="none", color="black", zorder=4)
     axes.plot([x], [target_y], marker="o", markersize=21, linestyle="none", color=GATE_COLOR, zorder=4)
     axes.plot([x], [target_y], marker="+", markersize=12, color="white", markeredgewidth=2.2, zorder=5)
 
@@ -853,6 +863,12 @@ def save_circuit(circuit: QuantumCircuit, cuts: list[int], subscript: str, name:
         split.append(instruction)
 
     figure = split.draw("mpl", fold=-1, scale=DRAW_SCALE, idle_wires=idle_wires)
+    # The drawer paints a CX in the gate color throughout, where draw_cx leaves that color to the target alone, so the
+    # control dots, the small discs of that color, and the lines of that color joining them to the target turn black.
+    control_dots = [patch for patch in figure.axes[0].patches if isinstance(patch, Circle) and patch.radius < 0.15]
+    for artist in control_dots + figure.axes[0].lines:
+        if same_color(artist.get_facecolor() if isinstance(artist, Circle) else artist.get_color(), GATE_COLOR):
+            artist.set_color("black")
     for text in figure.axes[0].texts:
         # A register label is its name in braces, carrying an index only where the register holds more than one qubit.
         label = re.fullmatch(r"\$\{(\w+)\}(?:_\{(\d+)\})?\$", text.get_text())

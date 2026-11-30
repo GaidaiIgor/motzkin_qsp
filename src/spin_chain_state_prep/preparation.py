@@ -39,7 +39,7 @@ from qiskit.circuit.library import XGate
 from qiskit.quantum_info import Statevector
 
 from spin_chain_state_prep.common import apply_controlled_reversal, apply_uniformly_controlled_ry_full, apply_uniformly_controlled_ry_prefix, \
-    controlled_counter_step, rp_ccx, rp_cswap
+    controlled_counter_step, rp_cswap
 
 __all__ = ["get_fredkin_circuit", "get_motzkin_circuit"]
 
@@ -596,6 +596,25 @@ class ColoredMotzkinPrep(TwoColorPrep, ABC):
         for qubit in height_qubits:
             circuit.cx(down_qubit, qubit)
 
+    @staticmethod
+    def apply_stack_reversals(circuit: QuantumCircuit, layout: MotzkinLayout, stack_qubits: list[int]):
+        """Pushes or pops one color through merged reversal layers over a stack window.
+        One reversal of the whole window serves push and pop alike. Reversing the window once more without its top then
+        completes a push, which leaves the top clear for the color, and reversing it together with the color qubit
+        completes a pop. The color is written before the pop, while only a site stepping up holds one, so the write needs
+        no control of its own.
+        :param circuit: Circuit receiving the stack update.
+        :param layout: Layout of the site being prepared.
+        :param stack_qubits: Stack window, top slot first, deep enough for every slot either direction moves."""
+        up_qubit, down_qubit, color_qubit = layout.site_qubits
+        # The shared reversal is controlled on the site taking any step, which the down qubit holds while up is XORed into it.
+        circuit.cx(up_qubit, down_qubit)
+        apply_controlled_reversal(circuit, down_qubit, stack_qubits)
+        circuit.cx(up_qubit, down_qubit)
+        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
+        circuit.cx(color_qubit, stack_qubits[0])
+        apply_controlled_reversal(circuit, down_qubit, [color_qubit] + stack_qubits)
+
 
 class MotzkinAncillaPrep(ColoredMotzkinPrep, ABC):
     """Shares the binary height-counter and branch-rotation implementations used by ancillary preparations."""
@@ -665,25 +684,14 @@ class MotzkinQubitPrep(BorrowedCounterPrep, ColoredMotzkinPrep):
         apply_uniformly_controlled_ry_full(circuit, down_angles, stack_window + [up_qubit], down_qubit)
 
     def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
-        """Pushes or pops one color with exact controlled shifts, carrying the sentinel once it has joined the colors.
-        A push shifts the window one slot deeper and writes the color on top, and a pop shifts it back; the window a push
-        reaches is one slot deeper than the one a pop starts from, and the sentinel widens both by another once planted.
+        """Pushes or pops one color through the merged reversals of MotzkinDepthPrep, which keep the circuit shallowest
+        among the updates that need no qubits of their own, carrying the sentinel once it has joined the colors.
+        Until then the slot reserved for the sentinel stays clear and out of the window, which saves every site before
+        the planting one a slot of reversing.
         :param circuit: Circuit receiving the stack update.
         :param layout: Layout of the site being prepared."""
-        up_qubit, down_qubit, color_qubit = layout.site_qubits
-        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
-        left_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
         sentinel_slot = self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites)
-        popped_stack = layout.stack_qubits[:max_height + sentinel_slot]
-        pushed_stack = layout.stack_qubits[:left_height + sentinel_slot]
-        for stack_index in range(len(pushed_stack) - 2, -1, -1):
-            circuit.cswap(up_qubit, pushed_stack[stack_index], pushed_stack[stack_index + 1])
-        circuit.ccx(up_qubit, color_qubit, pushed_stack[0])
-        if max_height:
-            circuit.ccx(down_qubit, popped_stack[0], color_qubit)
-            circuit.ccx(down_qubit, color_qubit, popped_stack[0])
-            for stack_index in range(len(popped_stack) - 1):
-                circuit.cswap(down_qubit, popped_stack[stack_index], popped_stack[stack_index + 1])
+        self.apply_stack_reversals(circuit, layout, layout.stack_qubits if sentinel_slot else layout.stack_qubits[:-1])
 
     def finalize_registers(self, circuit: QuantumCircuit, layout: MotzkinLayout):
         """Converts the final sentinel encoding into the forced last site.
@@ -712,14 +720,15 @@ class MotzkinCXPrep(MotzkinAncillaPrep):
                              layout.stack_qubits[:layout.get_max_height(layout.num_sites, layout.prepared_sites)])
 
     def push_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
-        """Pushes a binary color onto a packed stack through relative-phase gates.
+        """Pushes a binary color onto a packed stack, shifting it through relative-phase swaps and writing the color with a CX.
+        The push runs before the pop, while only a site stepping up holds a color, so the write needs no control of its own.
         :param circuit: Circuit receiving the push.
-        :param control: Qubit enabling the push.
+        :param control: Qubit enabling the shift.
         :param color_qubit: Qubit whose color is copied to the stack top.
         :param stack_qubits: Stack qubits with the top first."""
         for index in range(len(stack_qubits) - 2, -1, -1):
             rp_cswap(circuit, control, stack_qubits[index], stack_qubits[index + 1])
-        rp_ccx(circuit, control, color_qubit, stack_qubits[0])
+        circuit.cx(color_qubit, stack_qubits[0])
 
     def pop_color_stack(self, circuit: QuantumCircuit, control: int, color_qubit: int, stack_qubits: list[int]):
         """Pops a binary color from a packed stack through relative-phase gates, leaving an empty stack untouched.
@@ -738,22 +747,10 @@ class MotzkinDepthPrep(MotzkinAncillaPrep):
     """Prepares an exact colored Motzkin state while minimizing circuit depth."""
 
     def update_stack(self, circuit: QuantumCircuit, layout: MotzkinLayout):
-        """Applies merged reversal layers for both possible stack directions.
+        """Applies merged reversal layers for both possible stack directions, over every slot either direction touches.
         :param circuit: Circuit receiving the stack update.
         :param layout: Layout of the site being prepared."""
-        up_qubit, down_qubit, color_qubit = layout.site_qubits
-        # One reversal serves push and pop alike, so it runs over every slot either direction touches.
-        stack_qubits = layout.stack_qubits
-        # Reversing the stack serves push and pop alike, so it runs once controlled on the site taking any step.
-        circuit.cx(up_qubit, down_qubit)
-        apply_controlled_reversal(circuit, down_qubit, stack_qubits)
-        circuit.cx(up_qubit, down_qubit)
-        # Reversing the stack without its top completes the push.
-        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
-        # Reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, down_qubit, [color_qubit] + stack_qubits)
-        # Writes color to the stack if up step
-        circuit.ccx(up_qubit, color_qubit, stack_qubits[0])
+        self.apply_stack_reversals(circuit, layout, layout.stack_qubits)
 
 
 class ColoredFredkinPrep(TwoColorPrep, ABC):
@@ -809,6 +806,30 @@ class ColoredFredkinPrep(TwoColorPrep, ABC):
         # A walk standing at height zero has no down step to take, so the decrement cannot run the counter below zero.
         circuit.x(up_qubit)
         controlled_counter_step(circuit, up_qubit, layout.get_counter_prefix(layout.prepared_sites), layout.carry_qubits, -1)
+        circuit.x(up_qubit)
+
+    @staticmethod
+    def apply_stack_reversals(circuit: QuantumCircuit, layout: FredkinLayout, stack_qubits: list[int], controlled_write: bool = False):
+        """Pushes one color on an up step and pops one on a down step through merged reversal layers over a stack window.
+        A Fredkin site always steps, so the reversal of the whole window that push and pop share needs no control.
+        Reversing the window once more without its top then completes a push, which leaves the top clear for the color,
+        and reversing it together with the color qubit completes a pop. The color is written before the pop, while a site
+        stepping down normally holds no color yet, so the write needs no control of its own.
+        :param circuit: Circuit receiving the stack update.
+        :param layout: Layout of the site being prepared.
+        :param stack_qubits: Stack window, top slot first, deep enough for every slot either direction moves.
+        :param controlled_write: Whether the write needs the up control after all, because a site stepping down holds
+            something other than zero on its color qubit."""
+        up_qubit, color_qubit = layout.site_qubits
+        for index in range(len(stack_qubits) // 2):
+            circuit.swap(stack_qubits[index], stack_qubits[-1 - index])
+        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
+        if controlled_write:
+            circuit.ccx(up_qubit, color_qubit, stack_qubits[0])
+        else:
+            circuit.cx(color_qubit, stack_qubits[0])
+        circuit.x(up_qubit)
+        apply_controlled_reversal(circuit, up_qubit, [color_qubit] + stack_qubits)
         circuit.x(up_qubit)
 
     @staticmethod
@@ -879,21 +900,11 @@ class FredkinAncillaPrep(ColoredFredkinPrep):
         self.update_stack(circuit, layout)
 
     def update_stack(self, circuit: QuantumCircuit, layout: FredkinLayout):
-        """Pushes one color on an up step and pops one on a down step through merged reversal layers.
+        """Pushes one color on an up step and pops one on a down step through merged reversal layers, over every slot
+        either direction touches.
         :param circuit: Circuit receiving the stack update.
         :param layout: Layout of the site being prepared."""
-        up_qubit, color_qubit = layout.site_qubits
-        # One reversal serves push and pop alike, so it runs over every slot either direction touches.
-        stack_qubits = layout.stack_qubits
-        # A Fredkin site always steps, so the reversal shared by push and pop needs no control.
-        for index in range(len(stack_qubits) // 2):
-            circuit.swap(stack_qubits[index], stack_qubits[-1 - index])
-        # Reversing the stack without its top completes the push; reversing it with the color completes the pop.
-        apply_controlled_reversal(circuit, up_qubit, stack_qubits[1:])
-        circuit.x(up_qubit)
-        apply_controlled_reversal(circuit, up_qubit, [color_qubit] + stack_qubits)
-        circuit.x(up_qubit)
-        circuit.ccx(up_qubit, color_qubit, stack_qubits[0])
+        self.apply_stack_reversals(circuit, layout, layout.stack_qubits)
 
     def finalize_registers(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Leaves the counter alone, which the last step has already brought back to zero.
@@ -932,32 +943,19 @@ class FredkinQubitPrep(BorrowedCounterPrep, ColoredFredkinPrep):
         apply_uniformly_controlled_ry_full(circuit, up_angles, stack_window, up_qubit)
 
     def update_stack(self, circuit: QuantumCircuit, layout: FredkinLayout):
-        """Pushes one color on an up step and pops one on a down step with exact controlled shifts.
-        Once the sentinel has been planted the shift carries it with the colors, which is what keeps it marking the height
-        the site leaves behind; until then the window is the colors alone and one slot shorter.
+        """Pushes one color on an up step and pops one on a down step through the merged reversals of FredkinAncillaPrep,
+        which keep the circuit shallowest among the updates that need no qubits of their own, carrying the sentinel once it
+        has joined the colors.
+        Until then the slot reserved for the sentinel stays clear and out of the window, which saves every site before the
+        planting one a slot of reversing. At the second-to-last site, a stack two colors high keeps its sentinel on the
+        site's own color qubit, which the pop passes through anyway, so the window leaves that qubit out, and the color
+        write takes the up control back, a site stepping down holding the sentinel there rather than a clear color.
         :param circuit: Circuit receiving the stack update.
         :param layout: Layout of the site being prepared."""
-        up_qubit, color_qubit = layout.site_qubits
-        max_height = layout.get_max_height(layout.num_sites, layout.prepared_sites)
-        left_height = layout.get_max_height(layout.num_sites, layout.prepared_sites + 1)
+        color_qubit = layout.site_qubits[1]
         sentinel_slot = self.layout_class.has_stack_sentinel(layout.num_sites, layout.prepared_sites)
-        popped_stack = layout.stack_qubits[:max_height + sentinel_slot]
-        pushed_stack = layout.stack_qubits[:left_height + sentinel_slot]
-        for stack_index in range(len(pushed_stack) - 2, -1, -1):
-            circuit.cswap(up_qubit, pushed_stack[stack_index], pushed_stack[stack_index + 1])
-        circuit.ccx(up_qubit, color_qubit, pushed_stack[0])
-        if max_height:
-            circuit.x(up_qubit)
-            if layout.prepared_sites == layout.num_sites - 2:
-                # The full stack reaches the current color qubit only here; pop it as a three-cycle.
-                circuit.cswap(up_qubit, color_qubit, popped_stack[0])
-                circuit.cswap(up_qubit, popped_stack[1], popped_stack[0])
-            else:
-                circuit.ccx(up_qubit, popped_stack[0], color_qubit)
-                circuit.ccx(up_qubit, color_qubit, popped_stack[0])
-                for stack_index in range(len(popped_stack) - 1):
-                    circuit.cswap(up_qubit, popped_stack[stack_index], popped_stack[stack_index + 1])
-            circuit.x(up_qubit)
+        stack_qubits = layout.stack_qubits if sentinel_slot else layout.stack_qubits[:-1]
+        self.apply_stack_reversals(circuit, layout, [qubit for qubit in stack_qubits if qubit != color_qubit], color_qubit in stack_qubits)
 
     def finalize_registers(self, circuit: QuantumCircuit, layout: FredkinLayout):
         """Converts the final sentinel encoding into the forced last down step.

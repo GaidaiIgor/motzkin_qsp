@@ -23,7 +23,7 @@ def plot_stat(stat: str):
             values = [WalkStatePrep.prepare_walk_state_info(get_circuit(site_count, target))[stat] for site_count in num_sites]
             axes.plot(num_sites, values, marker=marker, color=color, linewidth=3, markersize=12)
 
-    axes.set_ylim(0, {"cx": 10000, "depth": 14000}[stat])
+    axes.set_ylim(0, {"cx": 8000, "depth": 10000}[stat])
     axes.set_xlabel("Number of sites", fontsize=30)
     axes.set_ylabel(stat_labels[stat], fontsize=30)
     axes.set_xticks(range(5, 41, 5))
