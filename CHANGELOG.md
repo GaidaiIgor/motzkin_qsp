@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.0
+
+- Wrote the color of a site stepping up before the pop, while no other site holds a color, so the write is a plain CX instead of a CCX (a relative-phase one in the CX-optimized target). The reversal-based stack updates of each family are now shared by its depth-optimized and qubit-optimized targets.
+- Updated the stack of the qubit-optimized Motzkin and Fredkin targets with the merged reversals of the depth-optimized targets instead of controlled-swap chains, carrying the sentinel once it is planted: at forty sites 17% fewer CX and 36% less depth for Motzkin, 43% fewer CX and 77% less depth for Fredkin.
+- Drew CX controls and stems in black like the controls of boxed operators, labeled the counter update with the width `b_l` it acts on and the color-stack window with `w_l = max(h_max(l - 1), h_max(l))`, lowercased the "Number of sites" axis label, and redrew the affected figures.
+- Deleted the cached fits, ratio extrapolations, count verifications, and the figures and docs built from them, which described the old 2-colored circuits and are not used by the paper.
+
 ## v0.5.0
 
 - Removed height-capped Motzkin preparation: focus repo on exact state prep.

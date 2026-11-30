@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spin_chain_state_prep"
-version = "0.5.0"
+version = "1.0.0"
 description = "Quantum state preparation circuits for Motzkin and Fredkin spin-chain ground states"
 readme = "README.md"
 license = {file = "LICENSE"}
